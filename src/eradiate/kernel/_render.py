@@ -282,7 +282,7 @@ def mi_render(
     ctxs: list[KernelContext],
     spp: int = 0,
     seed_state: SeedState | None = None,
-) -> dict[Any, mi.Bitmap]:
+) -> dict[Any, tuple[mi.Bitmap | Any, int]]:
     """
     Render a Mitsuba scene multiple times given specified contexts and sensor
     indices.
@@ -311,9 +311,10 @@ def mi_render(
     -------
     dict
         A nested dictionary mapping context and sensor indices to
-        ``(bitmap, spp)`` pairs, where ``spp`` is the sample count actually
-        rendered (samplers other than ``independent`` may round the requested
-        count up, see :func:`.effective_spp`).
+        ``(result, spp)`` pairs, where ``result`` is the rendered output
+        (mi.Bitmap for 2D sensors, TensorXf for volume sensors) and ``spp`` is
+        the sample count actually rendered (samplers other than ``independent``
+        may round the requested count up, see :func:`.effective_spp`).
 
     Notes
     -----
@@ -374,11 +375,18 @@ def mi_render(
                 finally:
                     sampler.set_sample_count(scene_spp)
 
-                # Store result in a new Bitmap object
-                results.setdefault(siah, {})[mi_sensor.id()] = (
-                    mi.Bitmap(mi_sensor.film().bitmap()),
-                    rendered_spp,
-                )
+                # Store result - handle both bitmap and tensor films
+                film = mi_sensor.film()
+
+                # Check if this is a volume film (tensor-based)
+                if film.is_volume_film():
+                    # Volume sensors use tensors
+                    result = film.develop()
+                else:
+                    # Standard 2D sensors use bitmaps
+                    result = mi.Bitmap(film.bitmap())
+
+                results.setdefault(siah, {})[mi_sensor.id()] = (result, rendered_spp)
 
             pbar.update()
 
