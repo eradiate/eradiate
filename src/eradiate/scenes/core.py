@@ -9,8 +9,8 @@ import attrs
 import mitsuba as mi
 import numpy as np
 import pint
-import pinttrs
-from pinttrs.util import ensure_units
+import pinttr
+from pinttr.util import ensure_units
 
 from .._factory import Factory
 from ..attrs import define, documented, frozen
@@ -407,7 +407,7 @@ class BoundingBox:
     """
 
     min: pint.Quantity = documented(
-        pinttrs.field(
+        pinttr.field(
             units=ucc.get("length"),
             on_setattr=None,  # frozen instance: on_setattr must be disabled
         ),
@@ -417,7 +417,7 @@ class BoundingBox:
     )
 
     max: pint.Quantity = documented(
-        pinttrs.field(
+        pinttr.field(
             units=ucc.get("length"),
             on_setattr=None,  # frozen instance: on_setattr must be disabled
         ),
@@ -439,6 +439,13 @@ class BoundingBox:
                 f"while validating {attribute.name}: 'min' must be less or "
                 "equal to 'max'"
             )
+
+    @classmethod
+    def from_center(cls, center: pint.Quantity, edges: pint.Quantity) -> BoundingBox:
+        unit = ucc.get("length")
+        center = pinttr.converters.ensure_units(center, unit)
+        edges = pinttr.converters.ensure_units(edges, unit)
+        return cls(center - 0.5 * edges, center + 0.5 * edges)
 
     @classmethod
     def convert(
@@ -465,7 +472,14 @@ class BoundingBox:
             return cls(*value)
 
         elif isinstance(value, Mapping):
-            return cls(**pinttrs.interpret_units(value, ureg=ureg))
+            if ("min" in value) and ("max" in value):
+                return cls(**pinttr.interpret_units(value, ureg=ureg))
+            if ("center" in value) and ("edges" in value):
+                return BoundingBox.from_center(
+                    **pinttr.interpret_units(value, ureg=ureg)
+                )
+            else:
+                return value
 
         else:
             return value
@@ -510,7 +524,7 @@ class BoundingBox:
         result : array of bool or bool
             ``True`` iff ``p`` in within the bounding box.
         """
-        p = np.atleast_2d(ensure_units(p, default_units=ucc.get("length")))
+        p = np.atleast_2d(ensure_units(p, ucc.get("length")))
 
         cmp = (
             np.logical_and(p > self.min, p < self.max)
@@ -592,11 +606,11 @@ def get_factory(element_type: str) -> Factory:
     """
     try:
         path = f"eradiate.scenes.{_FACTORIES[element_type]}"
-    except KeyError:
+    except KeyError as exc:
         raise ValueError(
             f"unknown scene element type '{element_type}' "
             f"(should be one of {set(_FACTORIES.keys())})"
-        ) from None
+        ) from exc
 
     mod_path, attr = path.rsplit(".", 1)
     return getattr(importlib.import_module(mod_path), attr)
