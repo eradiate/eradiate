@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import Callable, Union
 
+import hamilton
 import mitsuba as mi
 import xarray as xr
 from hamilton.function_modifiers import (
@@ -45,7 +46,22 @@ def _extract_fields_gather_bitmaps(var_name):
         # Wavelength list, source from bitmap data
         # "wavelengths": xr.DataArray,
     }
-    return extract_fields(fields)
+
+    # Create the decorator
+    decorator = extract_fields(fields)
+
+    # WORKAROUND for Hamilton v1.89:
+    # The extract_fields decorator needs its resolved_fields and output_type
+    # attributes set before it can be used with @resolve(decorate_with=...).
+    # Normally these are set in validate(), but that hasn't been called yet.
+    # We set them manually here by mimicking what validate() does.
+    if hamilton.__version__ >= (1, 89, 0):
+        from hamilton.function_modifiers.expanders import _determine_fields_to_extract
+
+        decorator.output_type = dict
+        decorator.resolved_fields = _determine_fields_to_extract(fields, dict)
+
+    return decorator
 
 
 @resolve(

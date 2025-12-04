@@ -323,9 +323,8 @@ class AccumulatorExperiment(EarthObservationExperiment):
             keep_param = True
             keep_param &= k.endswith(".filter")
             keep_param &= isinstance(node, parent_type)
-
             if mi.BSDF == parent_type or mi.BSDF in parent_type:
-                keep_param &= node.class_().name() != "Null"
+                keep_param &= node.class_name() != "Null"
 
             if keep_param:
                 filter_paths.append(k)
@@ -519,7 +518,6 @@ class AccumulatorExperiment(EarthObservationExperiment):
 
         return result
 
-    @property
     def _context_kwargs(self) -> dict[str, t.Any]:
         kwargs = {}
 
