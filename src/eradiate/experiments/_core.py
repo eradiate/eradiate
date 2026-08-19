@@ -780,7 +780,7 @@ class EarthObservationExperiment(Experiment, ABC):
             return mi.Bitmap(img_np, mi.Bitmap.PixelFormat.Y)
 
         # Map bitmap names to result names
-        if self.integrator.stokes:
+        if getattr(self.integrator, "stokes", False):
             stokes = ["nested.S0", "nested.S1", "nested.S2", "nested.S3"]
             iquv = ["I", "Q", "U", "V"]
             mapping = dict(zip(stokes, iquv))
