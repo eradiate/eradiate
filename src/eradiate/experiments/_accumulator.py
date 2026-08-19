@@ -9,7 +9,6 @@ import mitsuba as mi
 import pint
 import pinttr
 import xarray as xr
-from hamilton.driver import Driver
 
 import eradiate
 
@@ -18,10 +17,11 @@ from ._helpers import (
     check_geometry_atmosphere,
     surface_converter,
 )
-from .. import pipelines as pl
 from .. import validators
 from ..attrs import define, documented, get_doc
 from ..frame import AzimuthConvention
+from ..pipelines.accumulator import build_pipeline
+from ..pipelines.engine import Pipeline
 from ..scenes.atmosphere import (
     Atmosphere,
     HeterogeneousAtmosphere,
@@ -57,7 +57,6 @@ from ..scenes.measure import (
 )
 from ..scenes.shapes import RectangleShape
 from ..scenes.surface import BasicSurface, CentralPatchSurface
-from ..spectral.response import BandSRF
 from ..units import unit_context_config as ucc
 from ..units import unit_registry as ureg
 
@@ -471,30 +470,32 @@ class AccumulatorExperiment(EarthObservationExperiment):
         # Run pipelines
         for i in measures:
             measure = self.measures[i]
-            drv: Driver = self.pipeline(measure)
+            pipeline: Pipeline = self.pipeline(measure)
             inputs = self._pipeline_inputs(i)
-            outputs = pl.outputs(drv)
-            result = drv.execute(final_vars=outputs, inputs=inputs)
+            outputs = pipeline.get_nodes_by_metadata(final=True, kind="data")
+            result = pipeline.execute(outputs=outputs, inputs=inputs)
             self.results[measure.id] = xr.Dataset({var: result[var] for var in outputs})
 
-    def pipeline(self, measure: Measure | int | str) -> Driver:
+    def pipeline(self, measure: Measure | int | str) -> Pipeline:
         # Inherit docstring
         if isinstance(measure, (int, str)):
             measure = self.measures.resolve(measure)
         config = self._pipeline_config(measure)
-        return eradiate.pipelines.driver(
-            config, "eradiate.pipelines.definitions.accumulator"
-        )
+        return build_pipeline(config)
 
     def _pipeline_inputs(self, i_measure: int):
         # This convenience function collects pipeline inputs for a specific measure
         measure = self.measures[i_measure]
+        config = self._pipeline_config(measure)
         result = {
             "tensors": measure.mi_results,
             "spectral_grid": self.spectral_grids[i_measure],
             "ckd_quads": self.ckd_quads[i_measure],
             "illumination": self.illumination,
-            "srf": measure.srf,
+            "mode_id": config["mode_id"],
+            "var_name": config["var_name"],
+            "var_metadata": config["var_metadata"],
+            "tensor_to_dataarray": config["tensor_to_dataarray"],
         }
         return result
 
@@ -505,16 +506,12 @@ class AccumulatorExperiment(EarthObservationExperiment):
         mode = eradiate.mode()
         result["mode_id"] = mode.id
 
-        # Shall we apply spectral response function weighting (a.k.a convolution)?
-        result["apply_spectral_response"] = isinstance(measure.srf, BandSRF)
-
         # Which physical variable are we processing?
         result["var_name"], result["var_metadata"] = measure.var
 
         # How to convert the raw tensor to a dataarray. Can either be a
         # `dict` or a `Callable[[mi.TensorXf], xr.DataArray]`.
-        if hasattr(measure, "tensor_to_dataarray"):
-            result["tensor_to_dataarray"] = measure.tensor_to_dataarray
+        result["tensor_to_dataarray"] = getattr(measure, "tensor_to_dataarray", None)
 
         return result
 
