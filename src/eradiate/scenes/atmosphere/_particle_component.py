@@ -309,6 +309,19 @@ class ParticleOTComponent(ParticleComponent):
     #                    Spatial and thermophysical properties
     # --------------------------------------------------------------------------
 
+    @property
+    def preferred_grid(self) -> pint.Quantity:
+        """
+        Levels of the distribution grid (:attr:`.ParticleDistribution.n_layers`
+        layers), rescaled between ``bottom`` and ``top``. When ``bottom`` or
+        ``top`` vary spatially, the levels of all (x, y) cells are merged.
+        """
+        grid_01 = self.distribution.make_z_grid()
+        bottom = np.atleast_1d(self.bottom)[..., np.newaxis]
+        top = np.atleast_1d(self.top)[..., np.newaxis]
+        levels = bottom + grid_01 * (top - bottom)
+        return np.unique(levels.m) * levels.units
+
     def eval_fractions(self, grid: SpatialGrid) -> np.ndarray:
         """
         Compute the particle number fraction in the component in 3D
@@ -864,6 +877,11 @@ class ParticleExtinctionComponent(ParticleComponent):
     )
 
     _phase: PhaseFunction | None = attrs.field(default=None, init=False)
+
+    @property
+    def preferred_grid(self) -> pint.Quantity:
+        """Z levels of the scattering profile."""
+        return self.sca_profile.levels
 
     @classmethod
     def from_arrays(

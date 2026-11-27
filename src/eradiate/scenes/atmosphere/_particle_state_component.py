@@ -513,6 +513,19 @@ class ParticleStateComponent(ParticleComponent):
     #                       Profile-aligned geometry
     # --------------------------------------------------------------------------
 
+    @property
+    def preferred_grid(self) -> CartesianGrid:
+        """
+        Return the irregular grid that exactly matches the profile's
+        x/y/z levels, with no resampling.
+        """
+        return CartesianGrid(
+            x_edges=to_quantity(self.profile.data["x_edges"]),
+            y_edges=to_quantity(self.profile.data["y_edges"]),
+            levels=to_quantity(self.profile.data["z_edges"]),
+            regular=False,
+        )
+
     def _profile_regular_grid(self) -> CartesianGrid:
         """
         Return a regular :class:`.CartesianGrid` aligned with

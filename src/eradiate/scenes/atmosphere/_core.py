@@ -458,7 +458,18 @@ class AbstractHeterogeneousAtmosphere(Atmosphere, ABC):
     #                    Spatial and thermophysical properties
     # --------------------------------------------------------------------------
 
-    # Nothing at the moment
+    @property
+    def preferred_grid(self) -> pint.Quantity | SpatialGrid:
+        """
+        Z levels or grid at which this component resolves its radiative
+        properties. :meth:`.SpatialGrid.union` accepts either.
+
+        Raises
+        ------
+        NotImplementedError
+            If the component does not define a preferred grid.
+        """
+        raise NotImplementedError
 
     # --------------------------------------------------------------------------
     #                       Radiative properties

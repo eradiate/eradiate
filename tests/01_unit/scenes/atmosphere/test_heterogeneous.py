@@ -606,3 +606,42 @@ def test_heterogeneous_medium_type_genuine_3d_grid(
 
     assert template["type"] == "eoheterogeneous"
     assert "aabb_min" in template and "aabb_max" in template
+
+
+def _geometry(top_km, n_levels):
+    grid = CartesianGrid(
+        x_edges=[-1.0, 1.0] * ureg.km,
+        y_edges=[-1.0, 1.0] * ureg.km,
+        levels=np.linspace(0.0, top_km, n_levels) * ureg.km,
+    )
+    return PlaneParallelGeometry(grid=grid)
+
+
+def test_heterogeneous_atmosphere_default_refines_to_finest(
+    mode_mono, atmosphere_us_standard_mono
+):
+    """A coarser geometry is refined to the finest component resolution, staying regular."""
+    geometry = _geometry(120.0, 11)  # 12 km spacing
+    atm = HeterogeneousAtmosphere(
+        geometry=geometry,
+        molecular_atmosphere=atmosphere_us_standard_mono,  # 1 km native spacing
+        particle_components={"tau_ref": 0.2, "bottom": 0.0, "top": 2.0 * ureg.km},
+    )
+    assert atm.geometry.grid.regular
+    assert atm.is_piecewise
+    assert atm.geometry.grid.n_layers > 10
+    assert geometry.grid.n_layers == 10
+
+
+def test_heterogeneous_atmosphere_auto_irregular_grid_unions(
+    mode_mono, atmosphere_us_standard_mono
+):
+    """auto_irregular_grid=True unions component levels in and drops is_piecewise."""
+    atm = HeterogeneousAtmosphere(
+        geometry=_geometry(120.0, 11),
+        molecular_atmosphere=atmosphere_us_standard_mono,
+        particle_components={"tau_ref": 0.2, "bottom": 0.0, "top": 2.0 * ureg.km},
+        auto_irregular_grid=True,
+    )
+    assert not atm.geometry.grid.regular
+    assert not atm.is_piecewise
