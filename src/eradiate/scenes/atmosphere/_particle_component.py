@@ -27,12 +27,13 @@ from ..phase import ParticlePhaseFunction, PhaseFunction, phase_function_factory
 from ...attrs import define, documented
 from ...grid import SpatialGrid
 from ...kernel import SceneParameter
-from ...radprops import ParticleProperties
+from ...radprops import ParticleProperties, ScaProfile
 from ...spectral.index import CKDSpectralIndex, MonoSpectralIndex, SpectralIndex
 from ...units import to_quantity
 from ...units import unit_context_config as ucc
 from ...units import unit_context_kernel as uck
 from ...units import unit_registry as ureg
+from ...util.deprecation import DeprecatedWarning
 from ...util.misc import cache_by_id
 from ...validators import all_positive, is_positive
 
@@ -780,52 +781,77 @@ def _to_wxyz(value: Any) -> Any:
     return value
 
 
+def _sca_profile_from_arrays(
+    sigma_t: xr.DataArray,
+    albedo: xr.DataArray,
+    interpolation_method: str = "linear",
+    interpolation_kwargs: dict[str, Any] | None = None,
+) -> ScaProfile:
+    """
+    Build a :class:`.ScaProfile` from extinction coefficient and albedo data
+    (see :meth:`.ParticleExtinctionComponent.from_arrays`).
+    """
+    sigma_t = _to_wxyz(sigma_t)
+    albedo = _to_wxyz(albedo)
+
+    if set(sigma_t.dims) != {"w", "x", "y", "z"}:
+        raise ValueError(
+            "while building a ParticleExtinctionComponent: 'sigma_t' "
+            f"dimensions must be exactly 'w', 'x', 'y', 'z' (got {sigma_t.dims})"
+        )
+    if set(albedo.dims) != {"w", "x", "y", "z"}:
+        raise ValueError(
+            "while building a ParticleExtinctionComponent: 'albedo' "
+            f"dimensions must be exactly 'w', 'x', 'y', 'z' (got {albedo.dims})"
+        )
+    if sigma_t.sizes != albedo.sizes:
+        raise ValueError(
+            "while building a ParticleExtinctionComponent: sigma_t and "
+            f"albedo must have matching sizes (got {dict(sigma_t.sizes)} "
+            f"and {dict(albedo.sizes)})"
+        )
+    if np.any(albedo.values > 1.0):
+        raise ValueError("Albedo must be lower or equal to 1.0")
+
+    units = sigma_t.attrs["units"]
+    sigma_a = sigma_t.copy(data=sigma_t.values * (1.0 - albedo.values))
+    sigma_a.attrs["units"] = units
+    sigma_s = sigma_t.copy(data=sigma_t.values * albedo.values)
+    sigma_s.attrs["units"] = units
+
+    return ScaProfile(
+        sigma_a=sigma_a,
+        sigma_s=sigma_s,
+        interpolation_method=interpolation_method,
+        interpolation_kwargs=interpolation_kwargs or {},
+    )
+
+
 @define(eq=False, slots=False)
 class ParticleExtinctionComponent(ParticleComponent):
     """
-    Particle component parametrized by extinction coefficient and albedo
+    Particle component parametrized by a scattering profile
     [``particle_extinction``].
 
-    This component represents a 3D participating medium characterized by
-    extinction coefficient and single-scattering albedo fields, both described
-    as gridded arrays.
-
-    The extinction (``sigma_t``) and albedo (``albedo``) arrays must have
-    exactly the dimensions ``w`` (wavelength) and ``x``, ``y``, ``z`` (space
-    coordinates), in any order. The spatial coordinate axes must be aligned with
-    the scene geometry's grid. Both data arrays are interpolated on the ``w``
-    and ``z`` axes; the ``x`` and ``y`` axes are used as-is, so their values
-    must already match the scene geometry's horizontal grid shape.
+    This component represents a 3D participating medium whose extinction
+    coefficient and single-scattering albedo are described by a composed
+    :class:`.ScaProfile`. It is a thin wrapper: evaluation is entirely
+    delegated to ``sca_profile``. Use :meth:`.from_arrays` to build one
+    directly from gridded extinction coefficient and albedo data.
 
     This class accepts any factory-convertible phase function specification.
     """
 
-    sigma_t: xr.DataArray = documented(
+    sca_profile: ScaProfile = documented(
         attrs.field(
             kw_only=True,
-            converter=_to_wxyz,
-            validator=attrs.validators.instance_of(xr.DataArray),
+            validator=attrs.validators.instance_of(ScaProfile),
         ),
-        doc="Extinction coefficient. A ``DataArray`` whose dimensions are "
-        "exactly ``w`` (wavelength) and ``x``, ``y``, ``z`` (space coordinates), "
-        "in any order. Values and the ``w``/``z`` coordinates must carry a "
-        "``'units'`` entry in their ``attrs``, as read by :func:`.to_quantity`. "
-        "Must have matching sizes with ``albedo``.",
-        type="DataArray",
-        init_type="DataArray",
-    )
-
-    albedo: xr.DataArray = documented(
-        attrs.field(
-            kw_only=True,
-            converter=_to_wxyz,
-            validator=attrs.validators.instance_of(xr.DataArray),
-        ),
-        doc="Single-scattering albedo. Same dimension and unit-metadata "
-        "convention as ``sigma_t`` (dimensionless), and must have matching "
-        "sizes with it. Values must lie in [0, 1].",
-        type="DataArray",
-        init_type="DataArray",
+        doc="Scattering profile providing the extinction coefficient and "
+        "single-scattering albedo. Its ``has_absorption`` and "
+        "``has_scattering`` switches are set to those of the component.",
+        type=".ScaProfile",
+        init_type=".ScaProfile",
     )
 
     phase_spec: Any = documented(
@@ -839,108 +865,133 @@ class ParticleExtinctionComponent(ParticleComponent):
 
     _phase: PhaseFunction | None = attrs.field(default=None, init=False)
 
-    @sigma_t.validator
-    @albedo.validator
-    def _dims_validator(self, attribute, value):
-        if set(value.dims) != {"w", "x", "y", "z"}:
-            raise ValueError(
-                f"while validating '{attribute.name}': dimensions must be "
-                f"exactly 'w', 'x', 'y', 'z' (got {value.dims})"
-            )
-        if self.sigma_t.sizes != self.albedo.sizes:
-            raise ValueError(
-                f"while validating '{attribute.name}': sigma_t and albedo must "
-                f"have matching sizes (got {dict(self.sigma_t.sizes)} and "
-                f"{dict(self.albedo.sizes)})"
-            )
+    @classmethod
+    def from_arrays(
+        cls,
+        *,
+        sigma_t: xr.DataArray,
+        albedo: xr.DataArray,
+        phase_spec: Any,
+        has_absorption: bool = True,
+        has_scattering: bool = True,
+        interpolation_method: str = "linear",
+        interpolation_kwargs: dict[str, Any] | None = None,
+        **kwargs,
+    ) -> ParticleExtinctionComponent:
+        """
+        Build a :class:`.ParticleExtinctionComponent` from gridded extinction
+        coefficient and single-scattering albedo data.
 
-    @albedo.validator
-    def _albedo_validator(self, attribute, value):
-        if np.any(value.values > 1.0):
-            raise ValueError("Albedo must be lower or equal to 1.0")
+        Parameters
+        ----------
+        sigma_t : DataArray
+            Extinction coefficient. A ``DataArray`` whose dimensions are
+            exactly ``w`` (wavelength) and ``x``, ``y``, ``z`` (space
+            coordinates), in any order. Values and the ``w``/``z``
+            coordinates must carry a ``'units'`` entry in their ``attrs``,
+            as read by :func:`.to_quantity`. The ``x``/``y`` axes are used
+            as-is and must already match the scene geometry's horizontal
+            grid shape; ``w`` and ``z`` are interpolated. Must have matching
+            sizes with ``albedo``.
+
+        albedo : DataArray
+            Single-scattering albedo. Same dimension and unit-metadata
+            convention as ``sigma_t`` (dimensionless). Values must lie in
+            [0, 1].
+
+        phase_spec : Any
+            Phase function specification: a :class:`.PhaseFunction`
+            instance, or a dict/string the phase function factory can
+            convert.
+
+        has_absorption, has_scattering : bool, default: True
+            Absorption/scattering bypass switches.
+
+        interpolation_method : str, default: "linear"
+            Method used to interpolate ``sigma_t``/``albedo`` over ``w``
+            and ``z`` (see :attr:`.ScaProfile.interpolation_method`).
+
+        interpolation_kwargs : dict, optional
+            Keyword arguments passed to :class:`scipy.interpolate.interp1d`
+            (see :attr:`.ScaProfile.interpolation_kwargs`).
+
+        kwargs
+            Additional keyword arguments forwarded to the constructor
+            (e.g. ``geometry``).
+
+        Returns
+        -------
+        :class:`.ParticleExtinctionComponent`
+        """
+        sca_profile = _sca_profile_from_arrays(
+            sigma_t, albedo, interpolation_method, interpolation_kwargs
+        )
+        return cls(
+            sca_profile=sca_profile,
+            phase_spec=phase_spec,
+            has_absorption=has_absorption,
+            has_scattering=has_scattering,
+            **kwargs,
+        )
+
+    def __init__(self, *args, sigma_t=None, albedo=None, **kwargs):
+        if sigma_t is not None or albedo is not None:
+            warnings.warn(
+                DeprecatedWarning(
+                    component="'ParticleExtinctionComponent' arguments 'sigma_t' "
+                    "and 'albedo'",
+                    deprecated_in="1.3.1",
+                    removed_in="1.4.0",
+                    details="Use 'ParticleExtinctionComponent.from_arrays()' instead.",
+                ),
+                stacklevel=2,
+            )
+            if "sca_profile" in kwargs:
+                raise TypeError("cannot pass both 'sigma_t'/'albedo' and 'sca_profile'")
+            kwargs["sca_profile"] = _sca_profile_from_arrays(sigma_t, albedo)
+        self.__attrs_init__(*args, **kwargs)
 
     def update(self) -> None:
         self._phase = self.phase_spec
+        switches = {
+            "has_absorption": self.has_absorption,
+            "has_scattering": self.has_scattering,
+        }
+        profile = self.sca_profile
+        if any(getattr(profile, name) != value for name, value in switches.items()):
+            self.sca_profile = attrs.evolve(profile, **switches)
 
     # --------------------------------------------------------------------------
     #                       Radiative properties
     # --------------------------------------------------------------------------
-
-    def _interp(
-        self, da: xr.DataArray, si: SpectralIndex, grid: SpatialGrid
-    ) -> pint.Quantity:
-        def _interp_axis(da, dim, values):
-            # A single-point axis is treated as uniform along that dimension
-            # (e.g. a single wavelength sample applies at every wavelength).
-            # Linear interpolation is undefined on a single point and
-            # xarray/scipy silently return NaN there, so fall back to an
-            # extrapolating nearest-neighbour lookup instead.
-            if da.sizes[dim] == 1:
-                return da.interp(
-                    coords={dim: values},
-                    method="nearest",
-                    kwargs={"fill_value": "extrapolate"},
-                )
-            return da.interp(coords={dim: values}, method="linear")
-
-        result = _interp_axis(da, "w", np.atleast_1d(si.w.m_as(da.w.attrs["units"])))
-        result = _interp_axis(result, "z", grid.layers.m_as(da.z.attrs["units"]))
-        return to_quantity(result.squeeze("w", drop=True))
-
-    def _eval_sigma_a_impl(self, si: SpectralIndex, grid: SpatialGrid) -> pint.Quantity:
-        sigma_t = self._interp(self.sigma_t, si, grid)
-        albedo = self._interp(self.albedo, si, grid)
-        return sigma_t * (1.0 - albedo.m)
-
-    def _eval_sigma_s_impl(self, si: SpectralIndex, grid: SpatialGrid) -> pint.Quantity:
-        sigma_t = self._interp(self.sigma_t, si, grid)
-        albedo = self._interp(self.albedo, si, grid)
-        return sigma_t * albedo.m
 
     def eval_sigma_t(
         self, si: SpectralIndex, grid: SpatialGrid | None = None
     ) -> pint.Quantity:
         # Inherit docstring
         grid = self.geometry.grid if grid is None else grid
-        result = self._interp(self.sigma_t, si, grid)
-
-        if self.has_absorption and self.has_scattering:
-            return result
-        elif not self.has_absorption and self.has_scattering:
-            return result - self._eval_sigma_a_impl(si, grid)
-        elif self.has_absorption and not self.has_scattering:
-            return result - self._eval_sigma_s_impl(si, grid)
+        return self.sca_profile.eval_sigma_t(si, grid)
 
     def eval_sigma_a(
         self, si: SpectralIndex, grid: SpatialGrid | None = None
     ) -> pint.Quantity:
         # Inherit docstring
         grid = self.geometry.grid if grid is None else grid
-        value = self._eval_sigma_a_impl(si, grid)
-        return value if self.has_absorption else np.zeros_like(value) * value.units
+        return self.sca_profile.eval_sigma_a(si, grid)
 
     def eval_sigma_s(
         self, si: SpectralIndex, grid: SpatialGrid | None = None
     ) -> pint.Quantity:
         # Inherit docstring
         grid = self.geometry.grid if grid is None else grid
-        value = self._eval_sigma_s_impl(si, grid)
-        return value if self.has_scattering else np.zeros_like(value) * value.units
+        return self.sca_profile.eval_sigma_s(si, grid)
 
     def eval_albedo(
         self, si: SpectralIndex, grid: SpatialGrid | None = None
     ) -> pint.Quantity:
         # Inherit docstring
         grid = self.geometry.grid if grid is None else grid
-
-        if self.has_absorption and self.has_scattering:
-            return self._interp(self.albedo, si, grid)
-
-        # Degenerate cases: albedo is uniformly 0 or 1, but must still match
-        # sigma_t's natural (possibly 3D) shape.
-        sigma_t = self._interp(self.sigma_t, si, grid)
-        fill = 1.0 if self.has_scattering else 0.0
-        return np.full_like(sigma_t.m, fill) * ureg.dimensionless
+        return self.sca_profile.eval_albedo(si, grid)
 
     # --------------------------------------------------------------------------
     #                       Kernel dictionary generation

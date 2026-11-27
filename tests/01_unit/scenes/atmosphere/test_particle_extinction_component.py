@@ -63,7 +63,7 @@ class TestParticleExtinctionComponent:
         """Basic constructor pattern and kernel dictionary generation."""
         grid = _make_grid()
         sigma_t, albedo = _make_data(grid, [550.0] * ureg.nm, 1.0, 0.8)
-        particles = ParticleExtinctionComponent(
+        particles = ParticleExtinctionComponent.from_arrays(
             geometry=_make_geometry(grid),
             sigma_t=sigma_t,
             albedo=albedo,
@@ -75,7 +75,7 @@ class TestParticleExtinctionComponent:
         """phase_spec accepts an already-constructed PhaseFunction instance."""
         grid = _make_grid()
         sigma_t, albedo = _make_data(grid, [550.0] * ureg.nm, 1.0, 0.8)
-        particles = ParticleExtinctionComponent(
+        particles = ParticleExtinctionComponent.from_arrays(
             geometry=_make_geometry(grid),
             sigma_t=sigma_t,
             albedo=albedo,
@@ -91,7 +91,7 @@ class TestParticleExtinctionComponent:
         sigma_t = sigma_t.isel({drop_dim: 0}, drop=True)
 
         with pytest.raises(ValueError, match="dimensions must be exactly"):
-            ParticleExtinctionComponent(
+            ParticleExtinctionComponent.from_arrays(
                 geometry=_make_geometry(grid),
                 sigma_t=sigma_t,
                 albedo=albedo,
@@ -105,7 +105,7 @@ class TestParticleExtinctionComponent:
         sigma_t = sigma_t.isel(w=[0])
 
         with pytest.raises(ValueError, match="must have matching sizes"):
-            ParticleExtinctionComponent(
+            ParticleExtinctionComponent.from_arrays(
                 geometry=_make_geometry(grid),
                 sigma_t=sigma_t,
                 albedo=albedo,
@@ -118,7 +118,7 @@ class TestParticleExtinctionComponent:
         sigma_t, albedo = _make_data(grid, [550.0] * ureg.nm, 1.0, 1.5)
 
         with pytest.raises(ValueError, match=r"Albedo must be lower or equal to 1\.0"):
-            ParticleExtinctionComponent(
+            ParticleExtinctionComponent.from_arrays(
                 geometry=_make_geometry(grid),
                 sigma_t=sigma_t,
                 albedo=albedo,
@@ -131,7 +131,7 @@ class TestParticleExtinctionComponent:
         sigma_t, albedo = _make_data(grid, [550.0] * ureg.nm, 1.0, 0.8)
 
         with pytest.raises(ValueError, match="at least one of"):
-            ParticleExtinctionComponent(
+            ParticleExtinctionComponent.from_arrays(
                 geometry=_make_geometry(grid),
                 sigma_t=sigma_t,
                 albedo=albedo,
@@ -139,6 +139,28 @@ class TestParticleExtinctionComponent:
                 has_absorption=False,
                 has_scattering=False,
             )
+
+    def test_switches_forwarded_to_sca_profile(self, mode_mono):
+        """The component switches are applied to a copy of sca_profile."""
+        grid = _make_grid()
+        sigma_t, albedo = _make_data(grid, [550.0] * ureg.nm, 1.0, 0.8)
+        profile = ParticleExtinctionComponent.from_arrays(
+            geometry=_make_geometry(grid),
+            sigma_t=sigma_t,
+            albedo=albedo,
+            phase_spec={"type": "isotropic"},
+        ).sca_profile
+
+        particles = ParticleExtinctionComponent(
+            geometry=_make_geometry(grid),
+            sca_profile=profile,
+            phase_spec={"type": "isotropic"},
+            has_absorption=False,
+        )
+        assert not particles.sca_profile.has_absorption
+        assert profile.has_absorption
+        si = SpectralIndex.new(w=550.0 * ureg.nm)
+        np.testing.assert_allclose(particles.eval_sigma_a(si).m_as("1/km"), 0.0)
 
     @pytest.mark.parametrize(
         "has_absorption, has_scattering, expected_t, expected_a, expected_s",
@@ -161,7 +183,7 @@ class TestParticleExtinctionComponent:
         """eval_sigma_t/_a/_s/_albedo respect has_absorption/has_scattering."""
         grid = _make_grid()
         sigma_t, albedo = _make_data(grid, [550.0] * ureg.nm, 1.0, 0.8)
-        particles = ParticleExtinctionComponent(
+        particles = ParticleExtinctionComponent.from_arrays(
             geometry=_make_geometry(grid),
             sigma_t=sigma_t,
             albedo=albedo,
@@ -185,7 +207,7 @@ class TestParticleExtinctionComponent:
         """eval_radprops returns (x_cell, y_cell, z_layer) data with matching coords."""
         grid = _make_grid()
         sigma_t, albedo = _make_data(grid, [550.0] * ureg.nm, 1.0, 0.8)
-        particles = ParticleExtinctionComponent(
+        particles = ParticleExtinctionComponent.from_arrays(
             geometry=_make_geometry(grid),
             sigma_t=sigma_t,
             albedo=albedo,
@@ -213,7 +235,7 @@ class TestParticleExtinctionComponent:
         sigma_t_values = np.array([1.0, 2.0]).reshape(2, 1, 1, 1)
         sigma_t, albedo = _make_data(grid, w, sigma_t_values, 0.5)
 
-        particles = ParticleExtinctionComponent(
+        particles = ParticleExtinctionComponent.from_arrays(
             geometry=_make_geometry(grid),
             sigma_t=sigma_t,
             albedo=albedo,
@@ -251,7 +273,7 @@ class TestParticleExtinctionComponent:
         albedo["w"].attrs["units"] = "nm"
         albedo["z"].attrs["units"] = "km"
 
-        particles = ParticleExtinctionComponent(
+        particles = ParticleExtinctionComponent.from_arrays(
             geometry=_make_geometry(grid),
             sigma_t=sigma_t,
             albedo=albedo,
@@ -274,7 +296,7 @@ class TestParticleExtinctionComponent:
         sigma_t_values = np.broadcast_to(xy_pattern, (1, nx, ny, nz)).copy()
         sigma_t, albedo = _make_data(grid, [550.0] * ureg.nm, sigma_t_values, 0.5)
 
-        particles = ParticleExtinctionComponent(
+        particles = ParticleExtinctionComponent.from_arrays(
             geometry=_make_geometry(grid),
             sigma_t=sigma_t.transpose(*dims),
             albedo=albedo.transpose(*dims),
