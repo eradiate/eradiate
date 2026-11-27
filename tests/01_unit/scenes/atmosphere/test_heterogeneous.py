@@ -6,13 +6,19 @@ import eradiate
 from eradiate import unit_context_config as ucc
 from eradiate import unit_registry as ureg
 from eradiate.contexts import KernelContext
-from eradiate.grid import CartesianGrid
+from eradiate.grid import CartesianGrid, SphericalGrid
+from eradiate.kernel import KernelDict
 from eradiate.scenes.atmosphere import (
     HeterogeneousAtmosphere,
     ParticleOTComponent,
 )
 from eradiate.scenes.core import traverse
-from eradiate.scenes.geometry import FilterType, PlaneParallelGeometry, SceneGeometry
+from eradiate.scenes.geometry import (
+    FilterType,
+    PlaneParallelGeometry,
+    SceneGeometry,
+    SphericalShellGeometry,
+)
 from eradiate.spectral.index import SpectralIndex
 from eradiate.testing.types import check_scene_element
 from eradiate.util.deprecation import DeprecatedWarning
@@ -548,6 +554,33 @@ def test_heterogeneous_medium_aabb(mode_mono, atmosphere_us_standard_mono):
     grid_bottom = geometry.grid.levels[0].m_as("m")
     np.testing.assert_allclose(template["aabb_min"][2], grid_bottom)
     assert not np.isclose(template["aabb_min"][2], bbox_min[2])
+
+
+@pytest.mark.parametrize("regular", [True, False], ids=["regular", "irregular"])
+def test_heterogeneous_params_medium_spherical(
+    mode_mono, atmosphere_us_standard_mono, regular
+):
+    """
+    In spherical shell geometry, the spectral update parameter for sigma_t
+    exists in the loaded sigma_t volume.
+    """
+    grid = SphericalGrid(
+        azimuths=[0.0, 360.0] * ureg.deg,
+        colatitudes=[0.0, 180.0] * ureg.deg,
+        levels=np.linspace(0.0, 120.0, 121) * ureg.km,
+        regular=regular,
+    )
+    atmosphere = HeterogeneousAtmosphere(
+        geometry=SphericalShellGeometry(grid=grid),
+        molecular_atmosphere=atmosphere_us_standard_mono,
+    )
+
+    rendered = KernelDict({"v": atmosphere._template_medium["sigma_t"]}).render(
+        KernelContext()
+    )
+    sigma_t = mi.load_dict(rendered["v"])
+    key = next(k for k in atmosphere._params_medium if k.startswith("sigma_t."))
+    assert key.removeprefix("sigma_t.") in mi.traverse(sigma_t)
 
 
 def test_heterogeneous_medium_type_genuine_3d_grid(

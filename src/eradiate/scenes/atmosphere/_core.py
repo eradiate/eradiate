@@ -451,6 +451,7 @@ class AbstractHeterogeneousAtmosphere(Atmosphere, ABC):
             and not self.force_majorant
             and self.geometry.grid.is_1d
             and self.geometry.filter_type is FilterType.NEAREST
+            and self.geometry.grid.regular
         )
 
     # --------------------------------------------------------------------------
@@ -780,6 +781,10 @@ class AbstractHeterogeneousAtmosphere(Atmosphere, ABC):
                     f"{self.extremum_resolution}."
                 )
             extr_conf = {"type": "sphericalcoordsextremum"}
+            aabb_conf = {
+                "aabb_min": self.geometry.bbox.min.m_as(length_units),
+                "aabb_max": self.geometry.bbox.max.m_as(length_units),
+            }
         elif isinstance(self.geometry, PlaneParallelGeometry):
             extr_conf = {"type": "gridextremum"}
 
@@ -792,6 +797,14 @@ class AbstractHeterogeneousAtmosphere(Atmosphere, ABC):
                 "aabb_min": aabb_min,
                 "aabb_max": self.geometry.bbox.max.m_as(length_units),
             }
+            # gridextremum caps its resolution at the one reported by the
+            # volume. On irregular grids, the volume reports its data cell
+            # count by default which is incorrect. We enforce the extremum
+            # resolution in this case.
+            if not self.geometry.grid.regular and 0 not in self.extremum_resolution:
+                volumes["sigma_t"]["resolution"] = mi.ScalarVector3i(
+                    self.extremum_resolution
+                )
 
         if self.extremum_resolution != (1, 1, 1):
             extremum = {
@@ -826,7 +839,12 @@ class AbstractHeterogeneousAtmosphere(Atmosphere, ABC):
 
         collision_coefficient_units = uck.get("collision_coefficient")
 
-        if isinstance(self.geometry, PlaneParallelGeometry):
+        # Irregular spherical grids use a mapcoordsvolume, which holds the data
+        # without a nested volume
+        if isinstance(self.geometry, PlaneParallelGeometry) or (
+            isinstance(self.geometry, SphericalShellGeometry)
+            and not self.geometry.grid.regular
+        ):
             albedo_key = "albedo.data"
             sigma_t_key = "sigma_t.data"
         elif isinstance(self.geometry, SphericalShellGeometry):
