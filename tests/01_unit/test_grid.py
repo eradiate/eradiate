@@ -3,7 +3,7 @@ import pytest
 
 from eradiate import unit_registry as ureg
 from eradiate.contexts import KernelContext
-from eradiate.grid import CartesianGrid, SpatialGrid, SphericalGrid
+from eradiate.grid import CartesianGrid, SpatialGrid, SphericalGrid, _snap_sorted
 from eradiate.scenes._gridvolume import make_volume_grid
 from eradiate.scenes.geometry import PlaneParallelGeometry, SphericalShellGeometry
 
@@ -94,6 +94,129 @@ class TestSpatialGrid:
 
         with pytest.raises(ValueError, match="tolerance"):
             grid.with_cell_sizes(x_cell_size=40 * ureg.deg, x_atol=1 * ureg.deg)
+
+    def test_union_snaps_near_duplicates(self):
+        """union() snaps a near-duplicate level introduced through the public API."""
+        grid = CartesianGrid.default()
+        z = grid.levels.m_as(ureg.m)
+
+        near_dup = (z[3] + 5.2e-14) * ureg.m
+        merged = grid | near_dup[np.newaxis]
+        gaps = np.diff(merged.levels.m_as(ureg.m))
+        assert gaps.min() > 1e-6
+        assert merged.n_layers == grid.n_layers
+
+    def test_union_grid(self):
+        """Merging a grid with matching x/y edges adds its levels, irregularly."""
+        xy = {"x_edges": [-1.0, 1.0] * ureg.km, "y_edges": [-1.0, 1.0] * ureg.km}
+        grid = CartesianGrid(**xy, levels=np.linspace(0.0, 10.0, 11) * ureg.km)
+        other = CartesianGrid(**xy, levels=[0.0, 0.5, 10.0] * ureg.km, regular=False)
+
+        result = grid.union(other)
+        assert result.regular is False
+        np.testing.assert_allclose(
+            result.levels.m_as(ureg.km), [0.0, 0.5, *np.arange(1.0, 11.0)]
+        )
+
+    def test_union_without_new_levels_stays_regular(self):
+        """Merging levels already in the grid returns the grid unchanged."""
+        grid = CartesianGrid(
+            x_edges=[-1.0, 1.0] * ureg.km,
+            y_edges=[-1.0, 1.0] * ureg.km,
+            levels=np.linspace(0.0, 10.0, 11) * ureg.km,
+        )
+        assert grid.union(grid) is grid
+        assert grid.union(np.linspace(0.0, 10.0, 6) * ureg.km) is grid
+
+    def test_union_clip(self):
+        """With clip=True, levels outside the grid's Z range are dropped; levels
+        from several inputs are merged in one call."""
+        grid = CartesianGrid(
+            x_edges=[-1.0, 1.0] * ureg.km,
+            y_edges=[-1.0, 1.0] * ureg.km,
+            levels=np.linspace(0.0, 10.0, 11) * ureg.km,
+        )
+
+        result = grid.union([-1.0, 5.0] * ureg.km, [15.0] * ureg.km, clip=True)
+        assert result is grid
+
+        result = grid.union([-1.0, 5.5] * ureg.km, [2.5, 15.0] * ureg.km, clip=True)
+        assert result.regular is False
+        np.testing.assert_allclose(
+            result.levels.m_as(ureg.km),
+            [0.0, 1.0, 2.0, 2.5, 3.0, 4.0, 5.0, 5.5, *range(6, 11)],
+        )
+
+    def test_union_incompatible_xy_raises(self):
+        """Merging a grid with different multi-cell x edges raises."""
+        levels = np.linspace(0.0, 10.0, 11) * ureg.km
+        y_edges = [-1.0, 1.0] * ureg.km
+        grid = CartesianGrid(np.linspace(-1.0, 1.0, 11) * ureg.km, y_edges, levels)
+        other = CartesianGrid(np.linspace(-1.0, 1.0, 51) * ureg.km, y_edges, levels)
+
+        with pytest.raises(ValueError, match="incompatible x edges"):
+            grid.union(other)
+
+    @pytest.mark.parametrize("single_cell", ["self", "other"])
+    def test_union_broadcasts_single_cell_xy(self, single_cell):
+        """A single cell along x or y is compatible with any edges; the result
+        keeps the x/y edges of the grid union() is called on."""
+        multi = {
+            "x_edges": np.linspace(-1.0, 1.0, 11) * ureg.km,
+            "y_edges": np.linspace(-1.0, 1.0, 6) * ureg.km,
+        }
+        single = {"x_edges": [-5.0, 5.0] * ureg.km, "y_edges": [-5.0, 5.0] * ureg.km}
+        if single_cell == "other":
+            multi, single = single, multi
+        grid = CartesianGrid(**single, levels=np.linspace(0.0, 10.0, 11) * ureg.km)
+        other = CartesianGrid(**multi, levels=[0.0, 0.5, 10.0] * ureg.km, regular=False)
+
+        result = grid.union(other)
+        assert result.shape[:2] == grid.shape[:2]
+        assert result.n_layers == grid.n_layers + 1
+
+    def test_union_other_class_raises(self):
+        """Merging a grid of another class raises."""
+        levels = np.linspace(0.0, 10.0, 11) * ureg.km
+        grid = CartesianGrid([-1.0, 1.0] * ureg.km, [-1.0, 1.0] * ureg.km, levels)
+        other = SphericalGrid([0.0, 360.0] * ureg.deg, [0.0, 180.0] * ureg.deg, levels)
+
+        with pytest.raises(TypeError, match="Cannot combine"):
+            grid.union(other)
+
+    def test_union_spherical(self):
+        """Merging into a spherical grid keeps its class and angular edges."""
+        grid = SphericalGrid(
+            azimuths=[0.0, 180.0, 360.0] * ureg.deg,
+            colatitudes=[0.0, 90.0, 180.0] * ureg.deg,
+            levels=np.linspace(0.0, 10.0, 11) * ureg.km,
+        )
+        result = grid.union([0.5] * ureg.km)
+        assert isinstance(result, SphericalGrid)
+        assert result.regular is False
+        np.testing.assert_allclose(result.azimuths.m, grid.azimuths.m)
+        np.testing.assert_allclose(result.colatitudes.m, grid.colatitudes.m)
+        assert result.n_layers == grid.n_layers + 1
+
+
+class TestSnapSorted:
+    def test_collapses_near_duplicates(self):
+        """Entries closer than rtol to their predecessor are dropped."""
+        z = np.array([0.0, 1.0, 1.0 + 4.3e-19, 2.0])
+        result = _snap_sorted(z)
+        np.testing.assert_allclose(result, [0.0, 1.0, 2.0])
+
+    def test_preserves_distinct_values(self):
+        """Entries farther apart than rtol are all kept."""
+        z = np.array([0.0, 1.0, 1.5, 2.0])
+        result = _snap_sorted(z)
+        np.testing.assert_allclose(result, z)
+
+    @pytest.mark.parametrize("size", [0, 1])
+    def test_trivial_sizes(self, size):
+        """Arrays with 0 or 1 entries pass through unchanged."""
+        z = np.arange(size, dtype=float)
+        np.testing.assert_allclose(_snap_sorted(z), z)
 
 
 class TestCartesianGrid:

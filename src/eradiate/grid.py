@@ -43,6 +43,51 @@ def _either(value: Any, alias: Any, name: str, alias_name: str) -> tuple[Any, st
     return (value, name) if value is not None else (alias, alias_name)
 
 
+def _irregular_edges(
+    edges: pint.Quantity | xr.DataArray | np.typing.ArrayLike,
+    default_units: pint.Unit,
+    name: str,
+) -> tuple[pint.Quantity, pint.Quantity]:
+    """
+    Validate a strictly-increasing edge array and derive its cell centres.
+
+    Parameters
+    ----------
+    edges
+        Cell edge coordinates. Unitless values are interpreted in
+        ``default_units``.
+    default_units
+        Units applied to unitless ``edges``.
+    name
+        Name used in error messages.
+
+    Returns
+    -------
+    edges, centers : quantity
+        Edges with units and cell centres.
+
+    Raises
+    ------
+    ValueError
+        If units are incompatible with ``default_units``, if there are fewer
+        than 2 edges or if they are not strictly increasing.
+    """
+    if isinstance(edges, xr.DataArray):
+        edges = to_quantity(edges)
+    edges = ensure_units(edges, default_units=default_units)
+    if not edges.is_compatible_with(default_units):
+        raise ValueError(
+            f"{name} has units '{edges.units:~P}', expected units compatible "
+            f"with '{default_units:~P}'"
+        )
+    if edges.size < 2:
+        raise ValueError(f"{name} must have at least 2 values")
+    step = np.diff(edges)
+    if not np.all(step > 0):
+        raise ValueError(f"{name} must be strictly increasing")
+    return edges, edges[:-1] + 0.5 * step
+
+
 def _regular_edges(
     edges: pint.Quantity | xr.DataArray | np.typing.ArrayLike,
     default_units: pint.Unit,
@@ -72,20 +117,20 @@ def _regular_edges(
         If units are incompatible with ``default_units``, if there are fewer
         than 2 edges or if they are not regularly spaced.
     """
-    if isinstance(edges, xr.DataArray):
-        edges = to_quantity(edges)
-    edges = ensure_units(edges, default_units=default_units)
-    if not edges.is_compatible_with(default_units):
-        raise ValueError(
-            f"{name} has units '{edges.units:~P}', expected units compatible "
-            f"with '{default_units:~P}'"
-        )
-    if edges.size < 2:
-        raise ValueError(f"{name} must have at least 2 values")
-    step = np.diff(edges)
-    if not np.allclose(step, step[0]):
+    edges, centers = _irregular_edges(edges, default_units, name)
+    if not _is_regular(edges):
         raise ValueError(f"{name} must be regularly spaced")
-    return edges, edges[:-1] + 0.5 * step, step[0]
+    return edges, centers, edges[1] - edges[0]
+
+
+def _is_regular(edges: pint.Quantity | xr.DataArray | np.typing.ArrayLike) -> bool:
+    """
+    Return ``True`` if ``edges`` has at least 2 values with a constant step.
+    """
+    if isinstance(edges, xr.DataArray):
+        edges = edges.values
+    step = np.diff(np.asarray(getattr(edges, "magnitude", edges), dtype=float))
+    return step.size > 0 and bool(np.allclose(step, step[0]))
 
 
 def _n_cells(
@@ -157,14 +202,13 @@ class SpatialGrid(ABC):
       Z: altitude [length]).
 
     The Z axis is altitude for all grids, with aliases :attr:`levels` (edges),
-    :attr:`layers` (centres), :attr:`layer_height` (cell size) and
-    :attr:`total_height` (extent).
+    :attr:`layers` (centres) and :attr:`total_height` (extent).
 
     These frames locate objects in the scene; they are not geodetic
     coordinate systems or map projections.
 
-    Edges are regularly spaced along each axis, with independent spacing per
-    axis.
+    X and Y edges are regularly spaced, with independent spacing per axis.
+    The Z axis may be irregular (see :attr:`regular`).
 
     Notes
     -----
@@ -186,9 +230,9 @@ class SpatialGrid(ABC):
     _z_centers: pint.Quantity = attrs.field()
     _x_cell_size: pint.Quantity = attrs.field()
     _y_cell_size: pint.Quantity = attrs.field()
-    _z_cell_size: pint.Quantity = attrs.field()
+    _regular: bool = attrs.field(default=True)
 
-    def _init_edges(self, *axes: tuple[Any, str]) -> None:
+    def _init_edges(self, *axes: tuple[Any, str], regular: bool = True) -> None:
         """
         Validate edges and initialize all fields.
 
@@ -198,19 +242,35 @@ class SpatialGrid(ABC):
             ``(edges, name)`` pairs for the X, Y and Z axes, where ``name`` is
             the argument name used in error messages.
 
+        regular : bool, default: True
+            If ``False``, the Z axis only needs to be strictly increasing,
+            not regularly spaced.
+
         Raises
         ------
         TypeError
             If edges are missing along an axis.
         """
-        kwargs = {}
-        for axis, (value, name), units in zip("xyz", axes, self._AXIS_UNITS):
+        kwargs = {"regular": regular}
+        for axis, (value, name), units in zip("xy", axes[:2], self._AXIS_UNITS[:2]):
             if value is None:
                 raise TypeError(f"'{name}' must be set")
             edges, centers, cell_size = _regular_edges(value, ucc.get(units), name)
             kwargs[f"{axis}_edges"] = edges
             kwargs[f"{axis}_centers"] = centers
             kwargs[f"{axis}_cell_size"] = cell_size
+
+        z_value, z_name = axes[2]
+        if z_value is None:
+            raise TypeError(f"'{z_name}' must be set")
+        z_units = ucc.get(self._AXIS_UNITS[2])
+        if regular:
+            z_edges, z_centers, _ = _regular_edges(z_value, z_units, z_name)
+        else:
+            z_edges, z_centers = _irregular_edges(z_value, z_units, z_name)
+        kwargs["z_edges"] = z_edges
+        kwargs["z_centers"] = z_centers
+
         self.__attrs_init__(**kwargs)
 
     @classmethod
@@ -312,11 +372,6 @@ class SpatialGrid(ABC):
         return self._y_cell_size
 
     @property
-    def z_cell_size(self) -> pint.Quantity:
-        """Uniform cell size along the Z axis."""
-        return self._z_cell_size
-
-    @property
     def x_extent(self) -> pint.Quantity:
         """Grid extent along the X axis."""
         return self.x_edges[-1] - self.x_edges[0]
@@ -371,6 +426,11 @@ class SpatialGrid(ABC):
         """``True`` if the grid has a single cell in X and Y."""
         return self.n_x_cells == 1 and self.n_y_cells == 1
 
+    @property
+    def regular(self) -> bool:
+        """``True`` if the Z axis is regularly spaced."""
+        return self._regular
+
     # --------------------------------------------------------------------------
     #                              Z-axis aliases
     # --------------------------------------------------------------------------
@@ -384,11 +444,6 @@ class SpatialGrid(ABC):
     def layers(self) -> pint.Quantity:
         """Altitudes of layer centres (alias of :attr:`z_centers`)."""
         return self._z_centers
-
-    @property
-    def layer_height(self) -> pint.Quantity:
-        """Uniform layer height (alias of :attr:`z_cell_size`)."""
-        return self._z_cell_size
 
     @property
     def total_height(self) -> pint.Quantity:
@@ -433,7 +488,8 @@ class SpatialGrid(ABC):
         for axis, n in zip("xyz", (n_x_cells, n_y_cells, n_z_cells)):
             e = getattr(self, f"{axis}_edges")
             edges.append(e if n is None else np.linspace(e[0], e[-1], n + 1))
-        return self.__class__(*edges)
+        regular = self.regular if n_z_cells is None else True
+        return self.__class__(*edges, regular=regular)
 
     def with_cell_sizes(
         self,
@@ -511,6 +567,76 @@ class SpatialGrid(ABC):
     def _repr_html_(self) -> str | None:
         return _repr_diagrams.grid_repr_html(self)
 
+    def union(
+        self, *others: pint.Quantity | SpatialGrid, clip: bool = False
+    ) -> SpatialGrid:
+        """
+        Return an instance whose Z levels are the union of this grid's levels and
+        those of ``others``.
+
+        Each of ``others`` is a Z-levels array or a grid of the same type as
+        this grid.
+
+        If an item of ``others`` is a grid, its X and Y edges must be
+        broadcastable with this grid's. The result has the X and Y edges of
+        this grid.
+
+        If ``clip`` is set, Z levels outside this grid's Z range are dropped.
+        Z levels closer than a relative tolerance of the merged span are
+        merged. If ``others`` add no level, this grid is returned; otherwise,
+        the result is irregular.
+        """
+        units = self.levels.units
+        z = np.unique(
+            np.concatenate(
+                [self.levels.m] + [self._as_levels(o).m_as(units) for o in others]
+            )
+        )
+        if clip:
+            z = z[(z >= self.levels[0].m) & (z <= self.levels[-1].m)]
+        z = _snap_sorted(z)
+        if z.size == self.levels.size:
+            return self
+        return self.__class__(self.x_edges, self.y_edges, z * units, regular=False)
+
+    def __or__(self, other: pint.Quantity | SpatialGrid) -> SpatialGrid:
+        """Alias of :meth:`union`."""
+        return self.union(other)
+
+    def _as_levels(self, other: pint.Quantity | SpatialGrid) -> pint.Quantity:
+        if isinstance(other, SpatialGrid):
+            self._check_xy_broadcastable(other)
+            return other.levels
+        return other
+
+    def _check_xy_broadcastable(self, other: SpatialGrid) -> None:
+        if not isinstance(other, type(self)):
+            raise TypeError(
+                f"Cannot combine a {type(self).__name__} with a {type(other).__name__}"
+            )
+        for axis in "xy":
+            edges = getattr(self, f"{axis}_edges")
+            other_edges = getattr(other, f"{axis}_edges")
+            if edges.size == 2 or other_edges.size == 2:
+                continue
+            if edges.shape != other_edges.shape or not np.allclose(
+                other_edges.m_as(edges.units), edges.m
+            ):
+                raise ValueError(f"Cannot combine grids with incompatible {axis} edges")
+
+
+def _snap_sorted(z: np.ndarray, rtol: float = 1e-9) -> np.ndarray:
+    """
+    Drop entries of sorted array ``z`` whose gap to their predecessor is
+    below ``rtol`` of ``z``'s span.
+    """
+    if z.size <= 1:
+        return z
+    keep = np.empty(z.size, dtype=bool)
+    keep[0] = True
+    keep[1:] = np.diff(z) > rtol * (z[-1] - z[0])
+    return z[keep]
+
 
 @frozen(eq=False, init=False)
 class CartesianGrid(SpatialGrid):
@@ -537,11 +663,13 @@ class CartesianGrid(SpatialGrid):
         z_edges: pint.Quantity | xr.DataArray | None = None,
         *,
         levels: pint.Quantity | xr.DataArray | None = None,
+        regular: bool = True,
     ):
         self._init_edges(
             (x_edges, "x_edges"),
             (y_edges, "y_edges"),
             _either(z_edges, levels, "z_edges", "levels"),
+            regular=regular,
         )
 
     @property
@@ -557,11 +685,12 @@ class CartesianGrid(SpatialGrid):
         )
 
     def __repr__(self) -> str:
+        suffix = "" if self.regular else ", irregular"
         return (
             "<CartesianGrid "
             f"x={self.x_edges[[0, -1]]:~P} ({self.n_x_cells} cells) "
             f"y={self.y_edges[[0, -1]]:~P} ({self.n_y_cells} cells) "
-            f"z={self.z_edges[[0, -1]]:~P} ({self.n_z_cells} layers)"
+            f"z={self.z_edges[[0, -1]]:~P} ({self.n_z_cells} layers{suffix})"
             ">"
         )
 
@@ -595,7 +724,8 @@ class CartesianGrid(SpatialGrid):
         Build a single-column grid from altitude levels.
 
         The single horizontal cell spans 10⁶ km in X and Y, centred at the
-        origin.
+        origin. Accepts regular or irregular levels and sets the ``regular``
+        flag accordingly.
 
         Parameters
         ----------
@@ -607,13 +737,8 @@ class CartesianGrid(SpatialGrid):
         -------
         CartesianGrid
         """
-        return cls.from_extent_and_resolution(
-            x_extent=_DEFAULT_HORIZONTAL_EXTENT,
-            y_extent=_DEFAULT_HORIZONTAL_EXTENT,
-            n_x_cells=1,
-            n_y_cells=1,
-            levels=levels,
-        )
+        edges = cls._centered_edges(_DEFAULT_HORIZONTAL_EXTENT, 1)
+        return cls(edges, edges, levels=levels, regular=_is_regular(levels))
 
     @classmethod
     def from_extent_and_resolution(
@@ -797,6 +922,7 @@ class CartesianGrid(SpatialGrid):
             _extend(self.x_edges, self.x_cell_size, n_x_cells),
             _extend(self.y_edges, self.y_cell_size, n_y_cells),
             self.z_edges,
+            regular=self.regular,
         )
 
     def extended_by_margin(
@@ -890,7 +1016,7 @@ class CartesianGrid(SpatialGrid):
             axis_edges = getattr(self, f"{axis}_edges")
             edges.append(axis_edges[n_drop : len(axis_edges) - n_drop])
 
-        return self.__class__(*edges, self.z_edges)
+        return self.__class__(*edges, self.z_edges, regular=self.regular)
 
     def centered(self) -> CartesianGrid:
         """
@@ -905,6 +1031,7 @@ class CartesianGrid(SpatialGrid):
             self._centered_edges(self.x_extent, self.n_x_cells),
             self._centered_edges(self.y_extent, self.n_y_cells),
             self.z_edges,
+            regular=self.regular,
         )
 
     def single_column(self) -> CartesianGrid:
@@ -949,11 +1076,13 @@ class SphericalGrid(SpatialGrid):
         azimuths: pint.Quantity | xr.DataArray | None = None,
         colatitudes: pint.Quantity | xr.DataArray | None = None,
         levels: pint.Quantity | xr.DataArray | None = None,
+        regular: bool = True,
     ):
         self._init_edges(
             _either(x_edges, azimuths, "x_edges", "azimuths"),
             _either(y_edges, colatitudes, "y_edges", "colatitudes"),
             _either(z_edges, levels, "z_edges", "levels"),
+            regular=regular,
         )
         self.kernel_azimuths()  # Raises if the azimuth range is unsupported
 
@@ -972,7 +1101,8 @@ class SphericalGrid(SpatialGrid):
         Build a single-column grid from altitude levels.
 
         The single cell spans the whole sphere (azimuths 0° to 360°,
-        colatitudes 0° to 180°).
+        colatitudes 0° to 180°). Accepts regular or irregular levels and sets
+        the ``regular`` flag accordingly.
 
         Parameters
         ----------
@@ -988,6 +1118,7 @@ class SphericalGrid(SpatialGrid):
             azimuths=np.asarray([0.0, 360.0]) * ureg.degree,
             colatitudes=np.asarray([0.0, 180.0]) * ureg.degree,
             levels=levels,
+            regular=_is_regular(levels),
         )
 
     # --------------------------------------------------------------------------
@@ -1117,10 +1248,11 @@ class SphericalGrid(SpatialGrid):
         )
 
     def __repr__(self) -> str:
+        suffix = "" if self.regular else ", irregular"
         return (
             "<SphericalGrid "
             f"azimuth={self.azimuths[[0, -1]]:~P} ({self.n_x_cells} sectors) "
             f"colatitude={self.colatitudes[[0, -1]]:~P} ({self.n_y_cells} bands) "
-            f"z={self.levels[[0, -1]]:~P} ({self.n_layers} layers)"
+            f"z={self.levels[[0, -1]]:~P} ({self.n_layers} layers{suffix})"
             ">"
         )

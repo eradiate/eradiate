@@ -300,7 +300,7 @@ class TestParticleOTComponent:
         # and check it matches the input tau_ref
         si = SpectralIndex.new(w=layer.w_ref)
         radprops = layer.eval_radprops(si)
-        delta_z = layer.geometry.grid.layer_height
+        delta_z = np.diff(layer.geometry.grid.levels)[0]
 
         with xr.set_options(keep_attrs=True):
             tau = to_quantity(radprops.sigma_t.sum()) * delta_z
@@ -365,9 +365,8 @@ class TestParticleOTComponent:
         assert sigma_t.shape == (n_wavelengths, 1, 1, n_layers)
         # -- Integrate sigma_t * dz vs space coordinate using rectangle method
         # (bottom/top are scalar here, so the x, y axes are trivial)
-        tau = np.sum(sigma_t * layer.geometry.grid.layer_height, axis=-1).squeeze(
-            axis=(1, 2)
-        )
+        delta_z = np.diff(layer.geometry.grid.levels)[0]
+        tau = np.sum(sigma_t * delta_z, axis=-1).squeeze(axis=(1, 2))
 
         # Manually compute extinction at running and reference wavelengths
         w_units = ureg(ds["w"].attrs["units"])
@@ -466,6 +465,18 @@ class TestParticleOTComponent:
         nonzero = fractions[fractions > 0.0]
         assert np.allclose(nonzero, nonzero[0])
 
+    def test_eval_fractions_irregular_levels(self):
+        levels = [0.0, 0.1, 0.2, 2.0] * ureg.km
+        grid = CartesianGrid(
+            [-1.0, 1.0] * ureg.km, [-1.0, 1.0] * ureg.km, levels=levels, regular=False
+        )
+        layer = ParticleOTComponent(
+            bottom=0.0 * ureg.km, top=2.0 * ureg.km, distribution="uniform"
+        )
+
+        fractions = layer.eval_fractions(grid)
+        np.testing.assert_allclose(fractions.ravel(), [0.05, 0.05, 0.9])
+
     @pytest.mark.parametrize(
         "bottom, top",
         [
@@ -516,7 +527,8 @@ class TestParticleOTComponent:
         )
         spatial_shape = sigma_t.shape[:-1]
 
-        tau = np.sum(sigma_t * grid.layer_height.m_as("km"), axis=-1)
+        delta_z = np.diff(grid.levels.m_as("km"))[0]
+        tau = np.sum(sigma_t * delta_z, axis=-1)
         expected_tau = np.broadcast_to(tau_ref.m_as(ureg.dimensionless), spatial_shape)
         np.testing.assert_allclose(tau, expected_tau)
 
@@ -782,6 +794,28 @@ class TestParticleOTComponent:
         si = MonoSpectralIndex(w=w)
 
         part_ot = ParticleOTComponent.from_ms_composition(ms, w=w, i_reff=0, i_veff=0)
+
+        sigma_t_ms = ms.eval_sigma_t(si, grid).m_as("1/km")
+        sigma_t_ot = part_ot.eval_sigma_t(si, grid).m_as("1/km")
+        np.testing.assert_allclose(sigma_t_ot, sigma_t_ms, rtol=1e-8)
+
+    def test_from_ms_composition_irregular_target_grid(self, mode_mono):
+        """from_ms_composition preserves density on an irregular target grid."""
+        ms = make_particle_ms_component(
+            n_x=2, n_y=2, n_z=2, w=(1.0,), mass_concentration=0.5, ext_value=2.0
+        )
+        grid = CartesianGrid(
+            x_edges=ms.geometry.grid.x_edges,
+            y_edges=ms.geometry.grid.y_edges,
+            levels=[0.0, 0.5, 1.0, 3.0] * ureg.km,
+            regular=False,
+        ).centered()
+        w = ureg.Quantity(1.0, "micron")
+        si = MonoSpectralIndex(w=w)
+
+        part_ot = ParticleOTComponent.from_ms_composition(
+            ms, w=w, i_reff=0, i_veff=0, grid=grid
+        )
 
         sigma_t_ms = ms.eval_sigma_t(si, grid).m_as("1/km")
         sigma_t_ot = part_ot.eval_sigma_t(si, grid).m_as("1/km")

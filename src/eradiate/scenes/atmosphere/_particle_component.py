@@ -342,7 +342,10 @@ class ParticleOTComponent(ParticleComponent):
         extent = np.atleast_2d(top - bottom)
         z = (grid.layers - bottom[..., np.newaxis]) / extent[..., np.newaxis]
 
-        fractions = distribution(z.m_as(ureg.dimensionless))
+        # The distribution is a density: weighting by layer height keeps
+        # fractions correct on irregular Z levels
+        layer_height = np.diff(grid.levels).m_as(extent.units)
+        fractions = distribution(z.m_as(ureg.dimensionless)) * layer_height
 
         out = np.zeros(fractions.shape)
         fractions_sum = fractions.sum(axis=-1, keepdims=True)
@@ -402,7 +405,8 @@ class ParticleOTComponent(ParticleComponent):
         tau_layers = tau[..., np.newaxis] * fractions[np.newaxis, ...]
 
         # Compute corresponding average coefficient
-        sigma_t = tau_layers / grid.layer_height
+        layer_height = np.diff(grid.levels)
+        sigma_t = tau_layers / layer_height
 
         return sigma_t
 
@@ -741,10 +745,10 @@ class ParticleOTComponent(ParticleComponent):
 
         z_coords = (grid.layers - grid.levels[0]) / (grid.levels[-1] - grid.levels[0])
         z_coords = np.broadcast_to(
-            z_coords.m_as(ureg.dimensionless), tau_per_voxel.shape
+            z_coords.m_as(ureg.dimensionless), sigma_t_grid.shape
         )
         distribution = ArrayParticleDistribution(
-            values=tau_per_voxel, coords=z_coords, method="nearest"
+            values=sigma_t_grid, coords=z_coords, method="nearest"
         )
 
         phase_ds = pp.phase_dataset_at(wavelength[0], (i_reff, i_veff), ext)
