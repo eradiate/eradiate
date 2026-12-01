@@ -26,10 +26,9 @@ def test_grid_all(levels):
     )
     assert grid.n_layers == 10
 
-    assert grid.layer_height == 10 * ureg.km
     assert grid.total_height == 100 * ureg.km
 
 
 def test_grid_fails():
-    with pytest.raises(ValueError, match="levels must be regularly spaced"):
-        SpatialGrid.convert(np.asarray([0, 1, 3]))
+    with pytest.raises(ValueError, match="levels must be strictly increasing"):
+        SpatialGrid.convert(np.asarray([0, 3, 1]))

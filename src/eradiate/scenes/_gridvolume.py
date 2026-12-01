@@ -12,13 +12,14 @@ from .geometry import (
     SphericalShellGeometry,
 )
 from ..contexts import KernelContext
-from ..grid import SphericalGrid
+from ..grid import CartesianGrid, SphericalGrid
 from ..kernel import (
     DictParameter,
     KernelSceneParameterFlags,
     SceneParameter,
     SearchSceneParameter,
 )
+from ..units import unit_context_kernel as uck
 
 
 def _prepare_grid(
@@ -139,6 +140,92 @@ class _partial(partial):
         return self.keywords["eval_grid"].__dict__.get("__self__", None)
 
 
+def _irregular_z_template(
+    geometry: SceneGeometry,
+    eval_grid: Callable,
+    dtype,
+    units,
+    spectral_index: bool,
+    extra_kwargs: dict,
+    wrap_mode_kw: str,
+) -> dict:
+    """
+    Build a ``mapcoordsvolume`` (mapping="search", backend="flat") kernel
+    dict for a geometry whose grid has an irregular Z axis.
+    """
+    pf = _partial(
+        make_volume_grid,
+        geometry,
+        eval_grid=eval_grid,
+        dtype=dtype,
+        units=units,
+        spectral_index=spectral_index,
+        extra_dim=True,
+        to_mi=False,
+        extra_kwargs=extra_kwargs,
+    )
+
+    unit = uck.get("length")
+    z = geometry.grid.levels.m_as(unit)
+    boundaries_z = (z - z[0]) / (z[-1] - z[0])
+    return {
+        "type": "mapcoordsvolume",
+        "mapping": "search",
+        "backend": "flat",
+        "wrap_mode": wrap_mode_kw,
+        "data": DictParameter(lambda ctx: mi.TensorXf(pf(ctx))),
+        "boundaries_z": mi.TensorXf(boundaries_z),
+        "to_world": geometry.grid.to_world,
+    }
+
+
+def _irregular_spherical_template(
+    geometry: SceneGeometry,
+    eval_grid: Callable,
+    dtype,
+    units,
+    spectral_index: bool,
+    extra_kwargs: dict,
+    wrap_mode_kw: str,
+    fill_value: float | None,
+) -> dict:
+    """
+    Build a ``mapcoordsvolume`` (mapping="spherical", backend="flat") kernel
+    dict for a :class:`.SphericalShellGeometry` whose grid has an irregular
+    radial axis.
+    """
+    pf = _partial(
+        make_volume_grid,
+        geometry,
+        eval_grid=eval_grid,
+        dtype=dtype,
+        units=units,
+        spectral_index=spectral_index,
+        extra_dim=True,
+        to_mi=False,
+        extra_kwargs=extra_kwargs,
+    )
+
+    unit = uck.get("length")
+    z = geometry.grid.levels.m_as(unit)
+    boundaries_x = (z - z[0]) / (z[-1] - z[0])
+    result = {
+        "type": "mapcoordsvolume",
+        "mapping": "spherical",
+        "backend": "flat",
+        "wrap_mode": wrap_mode_kw,
+        "data": DictParameter(lambda ctx: mi.TensorXf(pf(ctx))),
+        "boundaries_x": mi.TensorXf(boundaries_x),
+        "rmin": geometry.atmosphere_volume_rmin,
+        "uv_to_spherical": geometry.grid.to_world,
+        "to_world": geometry.atmosphere_volume_to_world,
+    }
+    if fill_value is not None:
+        result["fillmin"] = fill_value
+        result["fillmax"] = fill_value
+    return result
+
+
 def _postprocess_template(
     geometry: SceneGeometry,
     partial_factory: Callable,
@@ -242,8 +329,8 @@ def generate_gridvolume(
 
     fill_value : float, optional
         Value returned outside the spherical shell, in the units of the grid
-        data. The ``sphericalcoordsvolume`` plugin defaults it to 0 and
-        includes it in the volume's min/max. Set it when 0 is not a valid
+        data. The ``sphericalcoordsvolume`` and ``mapcoordsvolume`` plugins
+        default it to 0 and include it in the volume's min/max. Set it when 0 is not a valid
         value. Only used with :class:`.SphericalShellGeometry`, when ``flag``
         is ``None``.
 
@@ -293,6 +380,33 @@ def generate_gridvolume(
     else:
         filter_type = str(filter_type or geometry.filter_type)
         wrap_mode = str(wrap_mode or geometry.wrap_mode)
+
+    if (
+        geometry is not None
+        and isinstance(geometry.grid, CartesianGrid)
+        and not geometry.grid.regular
+    ):
+        return _irregular_z_template(
+            geometry,
+            eval_grid,
+            dtype,
+            units,
+            spectral_index,
+            extra_kwargs or {},
+            wrap_mode,
+        )
+
+    if isinstance(geometry, SphericalShellGeometry) and not geometry.grid.regular:
+        return _irregular_spherical_template(
+            geometry,
+            eval_grid,
+            dtype,
+            units,
+            spectral_index,
+            extra_kwargs or {},
+            wrap_mode,
+            fill_value,
+        )
 
     return _postprocess_template(
         geometry,

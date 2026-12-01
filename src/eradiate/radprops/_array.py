@@ -5,85 +5,28 @@ Array radiative profile.
 from __future__ import annotations
 
 import warnings
-from typing import Any, Literal
 
 import attrs
 import numpy as np
 import pint
-import xarray as xr
 
-from ._core import RadProfile, make_dataset
+from ._core import ScaProfile
 from ..attrs import define, documented
 from ..grid import SpatialGrid
-from ..units import to_quantity
 from ..units import unit_registry as ureg
 
 
 @define(eq=False)
-class ArrayRadProfile(RadProfile):
+class ArrayRadProfile(ScaProfile):
     """
-    Array radiative profile.
+    Array radiative profile
 
-    This class provides an interface to generate vertical profiles of
-    atmospheric volume radiative properties (also sometimes referred to as
-    collision coefficients).
+    A :class:`.ScaProfile` with a Rayleigh depolarization factor. This makes it
+    usable as the radiative profile of a :class:`.MolecularAtmosphere`.
 
-    The array radiative profile is built from absorption and scattering
-    coefficient data provided as input. This can be useful for debugging and
-    benchmarking.
+    In CKD modes, the absorption coefficient is evaluated as in monochromatic
+    mode, and a warning is emitted.
     """
-
-    sigma_a: xr.DataArray | None = documented(
-        attrs.field(
-            default=None,
-        ),
-        doc="``DataArray`` of absorption coefficients. "
-        "The ``DataArray`` is composed of two dimensions ``{w, z}`` representing the "
-        "wavelength and altitude respectively. Note that ``w`` must be of length "
-        "2 minimum to be correctly interpolated.",
-        type="DataArray or None",
-        init_type="DataArray or None",
-        default="None",
-    )
-
-    sigma_s: xr.DataArray | None = documented(
-        attrs.field(
-            default=None,
-        ),
-        doc="``DataArray`` of scattering coefficients. "
-        "The ``DataArray`` is composed of two dimensions ``{w, z}`` representing the "
-        "wavelength and altitude respectively. Note that ``w`` must be of length "
-        "2 minimum to be correctly interpolated.",
-        type="DataArray or None",
-        init_type="DataArray or None",
-        default="None",
-    )
-
-    has_absorption: bool = documented(
-        attrs.field(
-            default=True,
-            converter=bool,
-            validator=attrs.validators.instance_of(bool),
-        ),
-        doc="Absorption switch. If ``True``, the absorption coefficient is "
-        "computed. Else, the absorption coefficient is not computed and "
-        "instead set to zero.",
-        type="bool",
-        default="True",
-    )
-
-    has_scattering: bool = documented(
-        attrs.field(
-            default=True,
-            converter=bool,
-            validator=attrs.validators.instance_of(bool),
-        ),
-        doc="Scattering switch. If ``True``, the scattering coefficient is "
-        "computed. Else, the scattering coefficient is not computed and "
-        "instead set to zero.",
-        type="bool",
-        default="True",
-    )
 
     rayleigh_depolarization: np.ndarray = documented(
         attrs.field(
@@ -100,166 +43,15 @@ class ArrayRadProfile(RadProfile):
         default="[0]",
     )
 
-    interpolation_method: Literal["nearest", "linear"] = documented(
-        attrs.field(
-            default="nearest",
-            converter=str,
-            validator=attrs.validators.in_(["nearest", "linear"]),
-        ),
-        doc="Method of interpolation of the absorption and scattering coefficients.",
-        type="str",
-        init_type="{'nearest', 'linear'}",
-        default="nearest",
-    )
-
-    interpolation_kwargs: dict[str, Any] = documented(
-        attrs.field(
-            factory=dict,
-            converter=dict,
-            validator=attrs.validators.instance_of(dict),
-        ),
-        doc="Keyword arguments passed to :meth:`xarray.DataArray.interp` when called.",
-        type="dict",
-        init_type="dict, optional",
-    )
-
-    def __attrs_post_init__(self):
-        self.update()
-
-    def update(self) -> None:
-        pass
-
-    @property
-    def zbounds(self) -> tuple[pint.Quantity, pint.Quantity]:
-        z_max = np.inf
-        z_min = -1.0
-        if self.sigma_s is not None and self.has_scattering:
-            z_sigma_s = to_quantity(self.sigma_s.z)
-            z_max = pint.Quantity(z_max, z_sigma_s.units)
-            z_min = pint.Quantity(z_min, z_sigma_s.units)
-            z_max = min(z_max, z_sigma_s.max())
-            z_min = max(z_min, z_sigma_s.min())
-
-        if self.sigma_a is not None and self.has_absorption:
-            z_sigma_a = to_quantity(self.sigma_a.z)
-            z_max = pint.Quantity(z_max, z_sigma_a.units)
-            z_min = pint.Quantity(z_min, z_sigma_a.units)
-            z_max = min(z_max, z_sigma_a.max())
-            z_min = max(z_min, z_sigma_a.min())
-
-        return z_min, z_max
-
-    @property
-    def levels(self) -> pint.Quantity:
-        raise NotImplementedError
-
-    @property
-    def grid(self) -> SpatialGrid:
-        raise NotImplementedError
-
-    def eval_albedo_mono(self, w: pint.Quantity, grid: SpatialGrid) -> pint.Quantity:
-        # Inherit docstring
-        sigma_s = self.eval_sigma_s_mono(w, grid)
-        sigma_t = self.eval_sigma_t_mono(w, grid)
-        return np.divide(
-            sigma_s, sigma_t, where=sigma_t != 0.0, out=np.zeros_like(sigma_s)
-        ).to("dimensionless")
-
-    def eval_albedo_ckd(
-        self, w: pint.Quantity, g: float, grid: SpatialGrid
-    ) -> pint.Quantity:
-        sigma_s = self.eval_sigma_s_ckd(w=w, g=g, grid=grid)
-        sigma_t = self.eval_sigma_t_ckd(w=w, g=g, grid=grid)
-        return np.divide(
-            sigma_s, sigma_t, where=sigma_t != 0.0, out=np.zeros_like(sigma_s)
-        ).to("dimensionless")
-
-    def eval_sigma_a_mono(self, w: pint.Quantity, grid: SpatialGrid) -> pint.Quantity:
-        w = np.atleast_1d(w)
-        if self.has_absorption and self.sigma_a is not None:
-            values = self.sigma_a.interp(
-                coords={
-                    "z": grid.layers.m_as(self.sigma_a.z.attrs["units"]),
-                    "w": w.m_as(self.sigma_a.w.attrs["units"]),
-                },
-                method=self.interpolation_method,
-                kwargs=self.interpolation_kwargs,
-            )
-
-            values = to_quantity(values)
-            return values.squeeze()
-        else:
-            return np.zeros((w.size, grid.n_layers)).squeeze() / ureg.km
-
     def eval_sigma_a_ckd(
         self, w: pint.Quantity, g: float, grid: SpatialGrid
     ) -> pint.Quantity:
         warnings.warn(
-            "You are using ArrayRadProps in CKD mode, this is not standard "
+            "You are using ArrayRadProfile in CKD mode, this is not standard "
             "behaviour and might provide erroneous results.",
             stacklevel=2,
         )
         return self.eval_sigma_a_mono(w=w, grid=grid)
-
-    def eval_sigma_s_mono(self, w: pint.Quantity, grid: SpatialGrid) -> pint.Quantity:
-        w = np.atleast_1d(w)
-        if self.has_scattering and self.sigma_s is not None:
-            sigma_s = self.sigma_s.interp(
-                coords={
-                    "z": grid.layers.m_as(self.sigma_s.z.attrs["units"]),
-                    "w": w.m_as(self.sigma_s.w.attrs["units"]),
-                },
-                method=self.interpolation_method,
-                kwargs=self.interpolation_kwargs,
-            )
-
-            sigma_s = to_quantity(sigma_s)
-            return sigma_s.squeeze()
-        else:
-            return np.zeros((1, grid.n_layers)) / ureg.km
-
-    def eval_sigma_s_ckd(
-        self, w: pint.Quantity, g: float, grid: SpatialGrid
-    ) -> pint.Quantity:
-        return self.eval_sigma_s_mono(w=w, grid=grid)
-
-    def eval_sigma_t_mono(self, w: pint.Quantity, grid: SpatialGrid) -> pint.Quantity:
-        sigma_a = self.eval_sigma_a_mono(w=w, grid=grid)
-        sigma_s = self.eval_sigma_s_mono(w=w, grid=grid)
-        return sigma_a + sigma_s
-
-    def eval_sigma_t_ckd(
-        self,
-        w: pint.Quantity,
-        g: float,
-        grid: SpatialGrid,
-    ) -> pint.Quantity:
-        sigma_a = self.eval_sigma_a_ckd(w=w, g=g, grid=grid)
-        sigma_s = self.eval_sigma_s_ckd(w=w, g=g, grid=grid)
-        return sigma_a + sigma_s
-
-    def eval_dataset_mono(self, w: pint.Quantity, grid: SpatialGrid) -> xr.Dataset:
-        return make_dataset(
-            wavelength=w,
-            z_level=grid.levels,
-            z_layer=grid.layers,
-            sigma_a=self.eval_sigma_a_mono(w, grid),
-            sigma_s=self.eval_sigma_s_mono(w, grid),
-        ).squeeze()
-
-    def eval_dataset_ckd(
-        self,
-        w: pint.Quantity,
-        g: float,
-        grid: SpatialGrid,
-    ) -> xr.Dataset:
-        return make_dataset(
-            wavelength=w,
-            z_level=grid.levels,
-            z_layer=grid.layers,
-            sigma_a=self.eval_sigma_a_ckd(w=w, g=g, grid=grid),
-            sigma_s=self.eval_sigma_s_ckd(w=w, g=g, grid=grid),
-        ).squeeze()
 
     def eval_depolarization_factor_mono(
         self, w: pint.Quantity, grid: SpatialGrid

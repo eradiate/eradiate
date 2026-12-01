@@ -19,6 +19,7 @@
    :recursive:
    :toctree: generated/autosummary/
 
+   ScaProfile
    RadProfile
    ArrayRadProfile
    AtmosphereRadProfile

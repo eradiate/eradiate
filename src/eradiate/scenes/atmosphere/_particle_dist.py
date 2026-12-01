@@ -47,9 +47,32 @@ class ParticleDistribution(ABC):
     interval [0, 1].
     """
 
+    n_layers: int = documented(
+        attrs.field(default=10, converter=int, kw_only=True),
+        type="int",
+        init_type="int, optional",
+        default="10",
+        doc="Number of layers to use when discretizing this distribution.",
+    )
+
+    @n_layers.validator
+    def _n_layers_validator(self, attribute, value):
+        if value < 1:
+            raise ValueError(f"while validating '{attribute.name}': must be at least 1")
+
     @abstractmethod
     def __call__(self, x: np.typing.ArrayLike) -> np.ndarray:
         pass
+
+    def make_z_grid(self) -> np.ndarray:
+        """
+        Returns
+        -------
+        ndarray
+            Edges of a uniform grid with :attr:`n_layers` cells over
+            :math:`[0, 1]`.
+        """
+        return np.linspace(0.0, 1.0, self.n_layers + 1)
 
 
 @define
@@ -138,13 +161,18 @@ class ExponentialParticleDistribution(ParticleDistribution):
                 f"while validating {attribute.name}: rate must be strictly positive"
             )
 
-    def __init__(self, rate: float | None = None, scale: float | None = None):
+    def __init__(
+        self,
+        rate: float | None = None,
+        scale: float | None = None,
+        n_layers: int = 10,
+    ):
         if rate is None and scale is None:
-            self.__attrs_init__()
+            self.__attrs_init__(n_layers=n_layers)
         elif scale is None and rate is not None:
-            self.__attrs_init__(rate)
+            self.__attrs_init__(n_layers=n_layers, rate=rate)
         elif scale is not None and rate is None:
-            self.__attrs_init__(1.0 / scale)
+            self.__attrs_init__(n_layers=n_layers, rate=1.0 / scale)
         else:
             raise ValueError(
                 "while initializing ExponentialParticleDistribution: "

@@ -158,6 +158,16 @@ class HeterogeneousAtmosphere(AbstractHeterogeneousAtmosphere):
         default="True",
     )
 
+    auto_irregular_grid: bool = documented(
+        attrs.field(default=False, converter=bool, kw_only=True),
+        doc="If ``True``, union each component's preferred Z levels into "
+        "the grid. If ``False`` (default), reduce the grid's regular Z "
+        "spacing to the finest spacing found among the merged levels instead.",
+        type="bool",
+        init_type="bool",
+        default="False",
+    )
+
     @property
     def particle_layers(self) -> list[ParticleComponent]:
         """
@@ -195,10 +205,23 @@ class HeterogeneousAtmosphere(AbstractHeterogeneousAtmosphere):
         if not self.components:
             raise ValueError("HeterogeneousAtmosphere must have at least one component")
 
-        # Force component IDs
+        preferred = []
         for i, component in enumerate(self.components):
             component.update()
             component.id = f"{self.id}_component_{i}"
+            preferred.append(component.preferred_grid)
+
+        grid = self.geometry.grid
+        merged = grid.union(*preferred, clip=True)
+        if self.auto_irregular_grid or not grid.regular:
+            grid = merged
+        elif merged is not grid:
+            # Stay regular, at the finest spacing of the merged levels
+            grid = grid.with_cell_sizes(z_cell_size=np.diff(merged.levels).min())
+        if grid is not self.geometry.grid:
+            self.geometry = attrs.evolve(self.geometry, grid=grid)
+
+        for component in self.components:
             logger.debug(
                 "Override the geometry of component '%s' to %s (was %s)",
                 component.id,

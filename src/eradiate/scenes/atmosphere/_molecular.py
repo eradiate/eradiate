@@ -19,7 +19,7 @@ from ...attrs import define, documented
 from ...grid import SpatialGrid
 from ...radprops import AtmosphereRadProfile, RadProfile, get_default_absdb
 from ...spectral.index import SpectralIndex
-from ...units import unit_registry as ureg
+from ...units import to_quantity
 from ...util.misc import summary_repr
 
 
@@ -79,7 +79,7 @@ class MolecularAtmosphere(AbstractHeterogeneousAtmosphere):
             kw_only=True,
             factory=lambda: joseki.make(
                 identifier="afgl_1986-us_standard",
-                z=np.linspace(0.0, 120.0, 121) * ureg.km,
+                z=None,
                 additional_molecules=False,
             ),
             converter=attrs.converters.optional(converters.convert_thermoprops),
@@ -91,7 +91,8 @@ class MolecularAtmosphere(AbstractHeterogeneousAtmosphere):
         doc="Thermophysical property dataset. If a path is passed, Eradiate will "
         "look it up and load it. If a dictionary is passed, it will be passed "
         "as keyword argument to ``joseki.make()``. The default is "
-        '``joseki.make(identifier="afgl_1986-us_standard",  z=np.linspace(0.0, 120.0, 121) * ureg.km)``. '
+        '``joseki.make(identifier="afgl_1986-us_standard", z=None)``, '
+        "at the native levels of the dataset. "
         "See the `Joseki documentation <https://joseki.readthedocs.io/en/latest/reference/joseki/index.html#joseki.make>`__ "
         "for details.",
         type="Dataset or None",
@@ -211,6 +212,16 @@ class MolecularAtmosphere(AbstractHeterogeneousAtmosphere):
     def thermoprops(self) -> xr.Dataset:
         # Inherit docstring
         return self._thermoprops
+
+    @property
+    def preferred_grid(self) -> pint.Quantity:
+        """
+        This component is 1D: return the z levels of :attr:`thermoprops`, or
+        those of :attr:`radprops_profile` if no thermophysical profile is set.
+        """
+        if self._thermoprops is None:
+            return self.radprops_profile.levels
+        return to_quantity(self._thermoprops.z)
 
     # --------------------------------------------------------------------------
     #                             Radiative properties
