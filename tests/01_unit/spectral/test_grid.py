@@ -264,12 +264,20 @@ def test_ckd_grid_select_uniform_srf(uniform_bounds, expected_selected_wcenters)
             },
             [510, 520, 530, 560, 570, 580, 590] * ureg.nm,
         ),
+        (
+            {
+                "wavelengths": [547.0, 550.0, 553.0],
+                "values": [0.0, 1.0, 0.0] * ureg.dimensionless,
+            },
+            [550.0] * ureg.nm,
+        ),
     ],
     ids=[
         "connected_1",
         "connected_2",
         "connected_3",
         "nonconnected",
+        "within_single_bin",
     ],
 )
 def test_ckd_grid_select_band_srf(band_srf_kwargs, expected_selected_wcenters):
@@ -277,6 +285,18 @@ def test_ckd_grid_select_band_srf(band_srf_kwargs, expected_selected_wcenters):
     srf = BandSRF(**band_srf_kwargs)
     grid_selected = grid.select(srf)
     np.testing.assert_allclose(grid_selected.wcenters.m, expected_selected_wcenters.m)
+
+
+def test_ckd_grid_select_band_srf_noncontiguous():
+    grid = CKDSpectralGrid.arange(500.0, 511.0, 10.0).merge(
+        CKDSpectralGrid.arange(550.0, 561.0, 10.0)
+    )
+    srf = BandSRF(wavelengths=[500.0, 510.0, 550.0, 560.0], values=[0.0, 1.0, 1.0, 0.0])
+    grid_selected = grid.select(srf)
+    np.testing.assert_allclose(grid_selected.wcenters.m, [500.0, 510.0, 550.0, 560.0])
+
+    srf_in_gap = BandSRF(wavelengths=[520.0, 530.0, 540.0], values=[0.0, 1.0, 0.0])
+    assert len(grid.select(srf_in_gap).wcenters) == 0
 
 
 def test_ckd_spectral_grid_merge():
