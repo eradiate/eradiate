@@ -13,15 +13,21 @@ for normalizing returned values.
 
 from __future__ import annotations
 
+import warnings
 from abc import ABC, abstractmethod
 from typing import Callable
 
 import attrs
 import numpy as np
+import pint
+import pinttrs
 import scipy.interpolate
 
 from ..._factory import Factory
 from ...attrs import define, documented
+from ...units import unit_context_config as ucc
+from ...units import unit_registry as ureg
+from ...util.deprecation import DeprecatedWarning
 
 particle_distribution_factory = Factory()
 particle_distribution_factory.register_lazy_batch(
@@ -44,12 +50,61 @@ class ParticleDistribution(ABC):
 
     In practice, particle distributions are callables with the signature
     ``f(x: np.typing.ArrayLike) -> np.ndarray`` and are evaluated over the
-    interval [0, 1].
+    interval [0, 1]. Particle components call :meth:`eval_fractions`, which
+    maps the layers of the kernel grid to that interval by default;
+    distributions defined in physical altitudes override it.
     """
 
     @abstractmethod
     def __call__(self, x: np.typing.ArrayLike) -> np.ndarray:
         pass
+
+    def eval_fractions(
+        self, levels: pint.Quantity, bottom: pint.Quantity, top: pint.Quantity
+    ) -> np.ndarray:
+        """
+        Compute the particle number fraction in each layer of a regular
+        altitude grid.
+
+        The distribution is evaluated at layer centres, mapped to the [0, 1]
+        interval spanned by ``bottom`` and ``top``. Values are normalized so
+        that they sum to 1 along the layer dimension; columns where the
+        distribution is zero everywhere get zero fractions.
+
+        Parameters
+        ----------
+        levels : quantity
+            Altitude levels of the grid, as a (n_levels,)-shaped array.
+
+        bottom : quantity
+            Bottom altitude of the particle component, as a scalar or a
+            (n_x, n_y)-shaped array.
+
+        top : quantity
+            Top altitude of the particle component, as a scalar or a
+            (n_x, n_y)-shaped array.
+
+        Returns
+        -------
+        ndarray
+            Particle number fractions as a (n_x, n_y, n_layers)-shaped array.
+        """
+        layers = 0.5 * (levels[1:] + levels[:-1])
+        bottom = np.atleast_2d(bottom)[..., np.newaxis]
+        extent = np.atleast_2d(top)[..., np.newaxis] - bottom
+        fractions = self(((layers - bottom) / extent).m_as(ureg.dimensionless))
+        return _normalize(fractions, fractions)
+
+
+def _normalize(values: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    """
+    Divide ``values`` by the sum of ``weights`` along the last axis, leaving
+    zeros where that sum is zero.
+    """
+    out = np.zeros(values.shape)
+    norm = weights.sum(axis=-1, keepdims=True)
+    np.divide(values, norm, out=out, where=norm > 0.0)
+    return out
 
 
 @define
@@ -107,56 +162,150 @@ class ExponentialParticleDistribution(ParticleDistribution):
     r"""
     Exponential particle distribution [``exponential``].
 
-    Returns values given by the normalized exponential PDF
+    The particle number density decreases with altitude :math:`z` as
 
     .. math::
-       f : x \mapsto \dfrac{\lambda e^{-\lambda x}}{1 - e^{-\lambda}}
+       n(z) \propto \exp \left( - \frac{z - z_\mathrm{b}}{H} \right),
 
-    where :math:`\lambda = \mathtt{rate}`.
+    where :math:`H = \mathtt{scale\_height}` and :math:`z_\mathrm{b}` is the
+    bottom altitude of the particle component. The distribution is truncated
+    above the top altitude of the component, but extrapolated below its bottom
+    altitude. Fractions are normalized over the layers within the bottom and
+    top altitudes, so that the reference optical thickness of the component
+    applies to that interval; layers below the bottom altitude add to it.
 
     Parameters
     ----------
-    rate : float, optional, default: 5.0
-        Decay rate :math:`\lambda`. The default value ensures a 99.3% decay on
-        the [0, 1] interval. Mutually exclusive with `scale`.
+    scale_height : quantity or float, optional
+        Scale height :math:`H`. Unit-enabled field (default: ucc[length]).
+
+    rate : float, optional
+        Deprecated. Decay rate :math:`\lambda`, relative to the normalized
+        altitude :math:`x = (z - z_\mathrm{b}) / (z_\mathrm{t} -
+        z_\mathrm{b})`. Equivalent to
+        :math:`H = (z_\mathrm{t} - z_\mathrm{b}) / \lambda`.
 
     scale : float, optional
-        Scale :math:`\beta = 1 / \lambda`. Mutually exclusive with `rate`.
+        Deprecated. Scale :math:`\beta = 1 / \lambda`.
 
     Fields
     ------
-    rate : float
-        Decay rate :math:`\lambda`.
+    scale_height : quantity or None
+        Scale height :math:`H`; ``None`` if the distribution is set with the
+        deprecated `rate` parameter.
+
+    rate : float or None
+        Decay rate :math:`\lambda` relative to the normalized altitude;
+        ``None`` if the distribution is set with `scale_height`.
+
+    Notes
+    -----
+    * At most one of `scale_height`, `rate` and `scale` may be set. If none is
+      set, the deprecated default ``rate=5.0`` is used.
+    * Set the component's top altitude to at least :math:`z_\mathrm{b} + 5H`:
+      the truncated part of the column then holds less than 0.7 % of the
+      particles.
+    * Extrapolation below the bottom altitude only applies where the kernel
+      grid extends below it.
+    * With the deprecated `rate` parameter, the distribution is zero outside
+      of the bottom and top altitudes and the call operator returns the
+      normalized exponential PDF
+
+      .. math::
+         f : x \mapsto \dfrac{\lambda e^{-\lambda x}}{1 - e^{-\lambda}}.
+
+    Examples
+    --------
+    >>> ParticleOTComponent(
+    ...     bottom=0.0 * ureg.km,
+    ...     top=10.0 * ureg.km,
+    ...     distribution={"type": "exponential", "scale_height": 2.0 * ureg.km},
+    ... )  # doctest: +SKIP
     """
 
-    rate: float = attrs.field(default=5.0, converter=float)
+    scale_height: pint.Quantity | None = pinttrs.field(
+        default=None,
+        units=ucc.deferred("length"),
+        validator=attrs.validators.optional(pinttrs.validators.has_compatible_units),
+    )
 
+    rate: float | None = attrs.field(
+        default=None, converter=attrs.converters.optional(float)
+    )
+
+    @scale_height.validator
     @rate.validator
-    def _rate_validator(self, attribute, value):
-        if value <= 0:
+    def _strictly_positive_validator(self, attribute, value):
+        if value is not None and value <= 0:
             raise ValueError(
-                f"while validating {attribute.name}: rate must be strictly positive"
+                f"while validating '{attribute.name}': must be strictly positive"
             )
 
-    def __init__(self, rate: float | None = None, scale: float | None = None):
-        if rate is None and scale is None:
-            self.__attrs_init__()
-        elif scale is None and rate is not None:
-            self.__attrs_init__(rate)
-        elif scale is not None and rate is None:
-            self.__attrs_init__(1.0 / scale)
-        else:
+    def __init__(
+        self,
+        rate: float | None = None,
+        scale: float | None = None,
+        *,
+        scale_height: pint.Quantity | float | None = None,
+    ):
+        n_set = sum(x is not None for x in (scale_height, rate, scale))
+        if n_set > 1:
             raise ValueError(
                 "while initializing ExponentialParticleDistribution: "
-                "setting both rate and scale is not allowed"
+                "set at most one of 'scale_height', 'rate' and 'scale'"
             )
 
+        if scale_height is not None:
+            self.__attrs_init__(scale_height=scale_height)
+            return
+
+        warnings.warn(
+            DeprecatedWarning(
+                component="'ExponentialParticleDistribution' without 'scale_height'",
+                deprecated_in="1.3.1",
+                removed_in="1.5.0",
+                details="Set 'scale_height' instead of 'rate' or 'scale': "
+                "scale_height = (top - bottom) / rate.",
+            ),
+            stacklevel=2,
+        )
+        if scale is not None:
+            if scale <= 0:
+                raise ValueError(
+                    "while initializing ExponentialParticleDistribution: "
+                    "'scale' must be strictly positive"
+                )
+            rate = 1.0 / scale
+        self.__attrs_init__(rate=5.0 if rate is None else rate)
+
     def __call__(self, x: np.typing.ArrayLike) -> np.ndarray:
+        if self.rate is None:
+            raise TypeError(
+                "ExponentialParticleDistribution with 'scale_height' is defined "
+                "in physical altitudes; use eval_fractions()"
+            )
         return np.where(
             np.logical_or(x < 0.0, x > 1.0),
             np.zeros_like(x),
             np.exp(-x * self.rate) * self.rate / (1.0 - np.exp(-self.rate)),
         )
+
+    def eval_fractions(
+        self, levels: pint.Quantity, bottom: pint.Quantity, top: pint.Quantity
+    ) -> np.ndarray:
+        # Docstring inherited
+        if self.scale_height is None:
+            return super().eval_fractions(levels, bottom, top)
+
+        h = self.scale_height.m_as(ureg.km)
+        z = (0.5 * (levels[1:] + levels[:-1])).m_as(ureg.km)
+        z_bottom = np.atleast_2d(bottom.m_as(ureg.km))[..., np.newaxis]
+        z_top = np.atleast_2d(top.m_as(ureg.km))[..., np.newaxis]
+
+        # Truncate above top only: layers below bottom extrapolate the profile
+        values = np.where(z <= z_top, np.exp(-(z - z_bottom) / h), 0.0)
+        weights = np.where(z >= z_bottom, values, 0.0)
+        return _normalize(values, weights)
 
 
 @define

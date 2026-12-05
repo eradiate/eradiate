@@ -76,7 +76,7 @@ def create_ocean_grasp(water_body_reflectance, wind_speed, has_atmosphere=False)
                     "top": 40 * ureg.km,
                     "distribution": {
                         "type": "exponential",
-                        "rate": 40,
+                        "scale_height": 1.0 * ureg.km,
                     },
                     "tau_ref": 0.1,
                     "w_ref": 550 * ureg.nm,

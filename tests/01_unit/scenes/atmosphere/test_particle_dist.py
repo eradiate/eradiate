@@ -1,12 +1,14 @@
 import numpy as np
 import pytest
 
+from eradiate import unit_registry as ureg
 from eradiate.scenes.atmosphere import (
     ArrayParticleDistribution,
     ExponentialParticleDistribution,
     GaussianParticleDistribution,
     UniformParticleDistribution,
 )
+from eradiate.util.deprecation import DeprecatedWarning
 
 
 def test_particle_dist_uniform_construct():
@@ -29,24 +31,64 @@ def test_particle_dist_uniform():
     assert np.allclose(dist(x), expected)
 
 
+@pytest.mark.parametrize("kwargs", [{}, {"rate": 5.0}, {"scale": 0.2}])
+def test_particle_dist_exponential_legacy(kwargs):
+    with pytest.warns(DeprecatedWarning):
+        dist = ExponentialParticleDistribution(**kwargs)
+
+    x = np.linspace(0, 1, 11)
+    expected = 5.0 * np.exp(-5.0 * x) / (1.0 - np.exp(-5.0))
+    np.testing.assert_allclose(dist(x), expected)
+
+
+@pytest.mark.filterwarnings("ignore::eradiate.util.deprecation.DeprecatedWarning")
 @pytest.mark.parametrize(
-    "rate, scale, raises",
+    "kwargs",
     [
-        (None, None, False),
-        (5.0, None, False),
-        (None, 0.2, False),
-        (1.0, 1.0, True),
+        {"rate": -1.0},
+        {"scale": 0.0},
+        {"rate": 1.0, "scale": 1.0},
+        {"scale_height": 0.0},
+        {"scale_height": -1.0},
+        {"scale_height": 1.0, "rate": 5.0},
+        {"scale_height": 1.0, "scale": 0.2},
     ],
 )
-def test_particle_dist_exponential(rate, scale, raises):
-    if raises:
-        with pytest.raises(ValueError):
-            ExponentialParticleDistribution(rate=rate, scale=scale)
-    else:
-        dist = ExponentialParticleDistribution(rate=rate, scale=scale)
-        x = np.linspace(0, 1, 11)
-        expected = 5.0 * np.exp(-5.0 * x) / (1.0 - np.exp(-5.0))
-        assert np.allclose(dist(x), expected)
+def test_particle_dist_exponential_construct_invalid(kwargs):
+    with pytest.raises(ValueError):
+        ExponentialParticleDistribution(**kwargs)
+
+
+@pytest.mark.parametrize("scale_height", [0.5, 2.0])
+@pytest.mark.parametrize(
+    "bottom, top",
+    [(0.0, 10.0), (2.0, 8.0), ([[2.0, 3.0]], [[8.0, 10.0]])],
+    ids=["ground", "elevated", "spatially_varying"],
+)
+def test_particle_dist_exponential_fractions(scale_height, bottom, top):
+    dist = ExponentialParticleDistribution(scale_height=scale_height * ureg.km)
+    levels = np.linspace(0.0, 12.0, 25) * ureg.km
+    bottom = np.atleast_2d(bottom)[..., np.newaxis]
+    top = np.atleast_2d(top)[..., np.newaxis]
+    fractions = dist.eval_fractions(
+        levels, np.squeeze(bottom, -1) * ureg.km, np.squeeze(top, -1) * ureg.km
+    )
+
+    z = 0.5 * (levels[1:] + levels[:-1]).m_as(ureg.km)
+    inside = (z >= bottom) & (z <= top)
+    below = z < bottom
+
+    # Normalized over layers within [bottom, top]
+    np.testing.assert_allclose(np.where(inside, fractions, 0.0).sum(axis=-1), 1.0)
+
+    # Exponential profile, extrapolated below bottom and truncated above top
+    profile = np.exp(-(z - bottom) / scale_height)
+    ratio = fractions / profile
+    ref = np.take_along_axis(ratio, np.argmax(inside, axis=-1)[..., np.newaxis], -1)
+    np.testing.assert_allclose(
+        np.where(inside | below, ratio, ref), np.broadcast_to(ref, ratio.shape)
+    )
+    np.testing.assert_array_equal(fractions[~(inside | below)], 0.0)
 
 
 def test_particle_dist_gaussian():

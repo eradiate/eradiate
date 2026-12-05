@@ -337,18 +337,7 @@ class ParticleOTComponent(ParticleComponent):
         top: pint.Quantity,
         distribution: ParticleDistribution,
     ) -> np.ndarray:
-        # Variable bottom and top altitude
-        bottom = np.atleast_2d(bottom)
-        extent = np.atleast_2d(top - bottom)
-        z = (grid.layers - bottom[..., np.newaxis]) / extent[..., np.newaxis]
-
-        fractions = distribution(z.m_as(ureg.dimensionless))
-
-        out = np.zeros(fractions.shape)
-        fractions_sum = fractions.sum(axis=-1, keepdims=True)
-        np.divide(fractions, fractions_sum, out=out, where=fractions_sum > 0.0)
-
-        return out
+        return distribution.eval_fractions(grid.levels, bottom, top)
 
     @cache_by_id
     def _eval_ext_ref(

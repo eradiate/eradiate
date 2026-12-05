@@ -10,6 +10,7 @@ from eradiate.grid import CartesianGrid
 from eradiate.radprops import ParticleProperties
 from eradiate.scenes.atmosphere import (
     ArrayParticleDistribution,
+    ExponentialParticleDistribution,
     ParticleComponent,
     ParticleOTComponent,
     UniformParticleDistribution,
@@ -307,7 +308,17 @@ class TestParticleOTComponent:
 
         assert np.isclose(tau, tau_ref)
 
-    @pytest.mark.parametrize("distribution", ["uniform", "gaussian", "exponential"])
+    @pytest.mark.parametrize(
+        "distribution",
+        [
+            "uniform",
+            "gaussian",
+            pytest.param(
+                {"type": "exponential", "scale_height": 1.0 * ureg.km},
+                id="exponential",
+            ),
+        ],
+    )
     @pytest.mark.parametrize(
         "tau_ref", list([0.1, 0.5, 1.0, 2.0, 5.0] * ureg.dimensionless)
     )
@@ -364,10 +375,12 @@ class TestParticleOTComponent:
         assert sigma_t.units.is_compatible_with(ureg("m**-1"))
         assert sigma_t.shape == (n_wavelengths, 1, 1, n_layers)
         # -- Integrate sigma_t * dz vs space coordinate using rectangle method
-        # (bottom/top are scalar here, so the x, y axes are trivial)
-        tau = np.sum(sigma_t * layer.geometry.grid.layer_height, axis=-1).squeeze(
-            axis=(1, 2)
-        )
+        # over [bottom, top], the interval tau_ref applies to (bottom/top are
+        # scalar here, so the x, y axes are trivial)
+        above_bottom = layer.geometry.grid.layers >= bottom
+        tau = np.sum(
+            sigma_t[..., above_bottom] * layer.geometry.grid.layer_height, axis=-1
+        ).squeeze(axis=(1, 2))
 
         # Manually compute extinction at running and reference wavelengths
         w_units = ureg(ds["w"].attrs["units"])
@@ -389,7 +402,17 @@ class TestParticleOTComponent:
         expected = (sigma_t / sigma_t_ref).m_as(ureg.dimensionless)
         np.testing.assert_allclose(result, expected)
 
-    @pytest.mark.parametrize("distribution", ["uniform", "gaussian", "exponential"])
+    @pytest.mark.parametrize(
+        "distribution",
+        [
+            "uniform",
+            "gaussian",
+            pytest.param(
+                {"type": "exponential", "scale_height": 1.0 * ureg.km},
+                id="exponential",
+            ),
+        ],
+    )
     @pytest.mark.parametrize(
         "bottom, top",
         [
@@ -421,12 +444,21 @@ class TestParticleOTComponent:
         bottom_grid = np.broadcast_to(bottom.m_as(ureg.km), spatial_shape)
         top_grid = np.broadcast_to(top.m_as(ureg.km), spatial_shape)
 
+        # Only the exponential distribution extrapolates below bottom
+        extrapolates = isinstance(layer.distribution, ExponentialParticleDistribution)
+
         for idx in np.ndindex(spatial_shape):
-            in_range = (z_centers >= bottom_grid[idx]) & (z_centers <= top_grid[idx])
+            below = z_centers < bottom_grid[idx]
+            above = z_centers > top_grid[idx]
+            in_range = ~below & ~above
             col = fractions[idx]
-            assert np.isclose(col.sum(), 1.0)
+            assert np.isclose(col[in_range].sum(), 1.0)
             assert np.all(col[in_range] > 0.0)
-            assert np.allclose(col[~in_range], 0.0)
+            assert np.allclose(col[above], 0.0)
+            if extrapolates:
+                assert np.all(col[below] > 0.0)
+            else:
+                assert np.allclose(col[below], 0.0)
 
     def test_eval_fractions_with_3d_distribution(self):
         grid = _make_3d_grid()
