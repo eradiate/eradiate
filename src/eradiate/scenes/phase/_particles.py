@@ -235,6 +235,7 @@ class ParticlePhaseFunction(PhaseFunction):
                 if self.particle_properties.particle_shape == "spheroidal":
                     result.update({"m22": 4, "m44": 5})
                 elif self.particle_properties.particle_shape == "spherical":
+                    # m22 == m11; m44 == m33
                     result.update({"m22": 0, "m44": 2})
 
             else:  # not self.particle_properties.has_polarization

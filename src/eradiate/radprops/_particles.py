@@ -20,6 +20,13 @@ from ..units import unit_context_config as ucc
 from ..units import unit_registry as ureg
 from ..util.misc import summary_repr
 
+# Order of the phamat dimension, as specified by the Prt-Core data format
+_PHAMAT_LABELS = {
+    1: ["11"],
+    4: ["11", "12", "33", "34"],
+    6: ["11", "12", "33", "34", "22", "44"],
+}
+
 
 # TODO: If _rdp1d_log becomes a performance bottleneck (e.g. with grids up to
 #   10k points called frequently), consider rewriting the heap loop with Numba
@@ -421,12 +428,27 @@ class ParticleProperties:
         Returns
         -------
         xarray.DataArray
-            The ``phase`` variable of ``data``, transposed to
+            The ``phase`` variable of ``data``, with ``phamat`` sorted in the
+            order specified by the Prt-Core data format, and transposed to
             ``(phamat, iangle, w, *state_dims)`` to ensure a correct layout
             during interpolation, cached to minimize overhead.
+
+        Raises
+        ------
+        ValueError
+            If the ``phamat`` size is not 1, 4 or 6.
+
+        KeyError
+            If a ``phamat`` label expected for that size is missing.
         """
         if self._phase is None:
-            self._phase = self.data["phase"].transpose(
+            phase = self.data["phase"]
+            n_phamat = phase.sizes["phamat"]
+            try:
+                order = _PHAMAT_LABELS[n_phamat]
+            except KeyError:
+                raise ValueError(f"unexpected 'phamat' size {n_phamat}") from None
+            self._phase = phase.sel(phamat=order).transpose(
                 "phamat", "iangle", "w", *self.state_dims
             )
         return self._phase
@@ -1038,7 +1060,7 @@ class ParticleProperties:
 
         return make_prt_core_v1(
             w=wavelength,
-            phamat=list(self.data["phamat"].values),
+            phamat=list(self.phase["phamat"].values),
             mu=ureg.Quantity(mu[np.newaxis, :], "dimensionless"),
             theta=ureg.Quantity(theta[np.newaxis, :], "degree"),
             ext=ext.reshape(1),
