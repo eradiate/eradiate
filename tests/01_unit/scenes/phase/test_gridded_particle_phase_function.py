@@ -118,15 +118,15 @@ class TestGriddedParticlePhaseFunction:
     @pytest.mark.parametrize(
         "n_phamat, expected_mueller_row0",
         [
-            # file (11, 12, 33, 34) -> plugin (11, 12, 22=11, 33, 34, 44=33)
-            (4, [0.0, 10.0, 0.0, 20.0, 30.0, 20.0]),
-            # file (11, 12, 33, 34, 22, 44) -> plugin (11, 12, 22, 33, 34, 44)
-            (6, [0.0, 10.0, 40.0, 20.0, 30.0, 50.0]),
+            # (11, 12, 33, 34) -> (11, 12, 33, 34, 22=11, 44=33)
+            (4, [0.0, 10.0, 20.0, 30.0, 0.0, 20.0]),
+            # (11, 12, 33, 34, 22, 44) unchanged
+            (6, [0.0, 10.0, 20.0, 30.0, 40.0, 50.0]),
         ],
         ids=["spherical", "nonspherical"],
     )
     def test_build_phase_parameters(self, mode_mono, n_phamat, expected_mueller_row0):
-        """Ragged (reff, veff) phase data is correctly compacted and expanded to Mueller form."""
+        """Ragged (reff, veff) phase data is compacted and expanded to 6 components."""
         phase = make_particle_phase(n_phamat=n_phamat)
         ctx = KernelContext(si=MonoSpectralIndex(w=ureg.Quantity(1.0, "micron")))
 
