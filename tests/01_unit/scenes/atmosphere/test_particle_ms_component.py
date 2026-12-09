@@ -5,6 +5,7 @@ import xarray as xr
 
 from eradiate.data.convert import make_prt_core_v1, make_prt_ms_v1
 from eradiate.grid import CartesianGrid
+from eradiate.radprops._particles import _PHAMAT_LABELS as PHAMAT_LABELS
 from eradiate.scenes.atmosphere import ParticleMSComponent, ParticleOTComponent
 from eradiate.scenes.geometry import PlaneParallelGeometry
 from eradiate.scenes.phase import (
@@ -15,7 +16,6 @@ from eradiate.spectral.index import MonoSpectralIndex
 from eradiate.units import unit_registry as ureg
 
 from ._particle_state_helpers import (
-    PHAMAT_LABELS,
     make_particle_ms_component,
     make_profile_dataset,
     make_properties_dataset,
