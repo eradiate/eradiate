@@ -7,6 +7,7 @@ import eradiate
 from eradiate import fresolver
 from eradiate.data.convert import make_prt_core_v1
 from eradiate.radprops import ParticleProperties
+from eradiate.radprops._particles import _PHAMAT_LABELS as PHAMAT_LABELS
 from eradiate.scenes.phase import ParticlePhaseFunction
 from eradiate.spectral import SpectralIndex
 from eradiate.testing.types import check_scene_element
@@ -19,13 +20,13 @@ DS_ID_TO_FNAME = {
 }
 
 
-def make_minimal_aer_core_v2(nphamat: int) -> xr.Dataset:
+def make_minimal_prt_core_v2(nphamat: int) -> xr.Dataset:
     """
     Build a minimal Prt-Core v1 dataset with ``nphamat`` phase matrix components
     (1: unpolarized, 4: spherical, 6: spheroidal).
     """
     # Phase matrix component names, in Prt-Core v1 storage order
-    phamat_names = ["11", "12", "33", "34", "22", "44"]
+    phamat_names = PHAMAT_LABELS[nphamat]
 
     w = np.array([400.0, 700.0])
     mu = np.tile(np.array([-1.0, 0.0, 1.0]), (len(w), 1))
@@ -33,7 +34,7 @@ def make_minimal_aer_core_v2(nphamat: int) -> xr.Dataset:
 
     return make_prt_core_v1(
         w=w * ureg.nm,
-        phamat=phamat_names[:nphamat],
+        phamat=phamat_names,
         mu=mu * ureg.dimensionless,
         theta=np.degrees(np.arccos(mu)) * ureg.deg,
         ext=np.ones_like(w) * ureg("km^-1"),
@@ -143,7 +144,7 @@ class TestParticlePhaseFunction:
         eval_phase(), and those indices are within bounds.
         """
         pphase = ParticlePhaseFunction(
-            particle_properties=ParticleProperties(make_minimal_aer_core_v2(nphamat))
+            particle_properties=ParticleProperties(make_minimal_prt_core_v2(nphamat))
         )
         assert pphase._param_to_phamat() == expected
 

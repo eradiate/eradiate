@@ -406,6 +406,58 @@ class TestParticleProperties:
         if "pmom" in ds:
             assert pp.pmom.dims == ("imom", "w", *expected_dims)
 
+    @pytest.mark.parametrize(
+        "phamat",
+        [
+            ["11", "12", "33", "34", "22", "44"],
+            ["11", "12", "22", "33", "34", "44"],
+            ["44", "34", "33", "22", "12", "11"],
+        ],
+        ids=["prt", "scrambled", "reversed"],
+    )
+    def test_phase_phamat_order(self, phamat):
+        """'phase' is reordered to the Prt phamat order whatever the stored order."""
+        mu_vals = np.tile(MU_1D, (len(W_NM), 1))
+        # Each component's values encode its label
+        phase = np.array([np.full((len(W_NM), len(MU_1D)), float(c)) for c in phamat])
+        ds = make_prt_core_v1(
+            w=W_NM * ureg.nm,
+            phamat=phamat,
+            mu=mu_vals * ureg.dimensionless,
+            theta=np.degrees(np.arccos(mu_vals)) * ureg.deg,
+            ext=EXT * ureg("km^-1"),
+            ssa=SSA * ureg.dimensionless,
+            phase=phase * ureg("1/sr"),
+            pmom=_PMOM_DATA.copy(),
+        )
+        pp = ParticleProperties(data=ds)
+
+        expected = ["11", "12", "33", "34", "22", "44"]
+        assert list(pp.phase["phamat"].values) == expected
+        np.testing.assert_array_equal(
+            pp.phase.values[:, 0, 0], [float(c) for c in expected]
+        )
+
+    @pytest.mark.parametrize(
+        "phamat, exc",
+        [(["11", "12"], ValueError), (["11", "12", "33", "21"], KeyError)],
+        ids=["bad_size", "missing_label"],
+    )
+    def test_phase_phamat_invalid(self, phamat, exc):
+        mu_vals = np.tile(MU_1D, (len(W_NM), 1))
+        ds = make_prt_core_v1(
+            w=W_NM * ureg.nm,
+            phamat=phamat,
+            mu=mu_vals * ureg.dimensionless,
+            theta=np.degrees(np.arccos(mu_vals)) * ureg.deg,
+            ext=EXT * ureg("km^-1"),
+            ssa=SSA * ureg.dimensionless,
+            phase=np.ones((len(phamat), len(W_NM), len(MU_1D))) * ureg("1/sr"),
+            pmom=_PMOM_DATA.copy(),
+        )
+        with pytest.raises(exc):
+            ParticleProperties(data=ds)
+
     def test_state_coord(self):
         pp = ParticleProperties(data=make_hum_dataset())
         np.testing.assert_array_equal(pp.state_coord("hum").m_as("percent"), HUM)

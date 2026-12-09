@@ -55,7 +55,9 @@ class GriddedParticlePhaseFunction(PhaseFunction):
       ``(n_pts, n_phamat, max_len)``. Contains the tabulated phase function
       values indexed by ``mu``. It follows the same per-row grid-point
       ordering and NaN-padding as ``mu``, with an extra middle axis to
-      select the Mueller phase matrix components.
+      select the Mueller phase matrix components, in the Prt ``phamat`` order:
+      ``(11, 12, 33, 34)`` (spherical) or ``(11, 12, 33, 34, 22, 44)``
+      (non-spherical).
     * ``ext``: extinction coefficient, shape matching the state variable
       grid (``(len(grid_1),)`` or ``(len(grid_1), len(grid_2))``).
     * ``ssa``: single-scattering albedo, same shape as ``ext``.
@@ -179,10 +181,12 @@ class GriddedParticlePhaseFunction(PhaseFunction):
 
         n_phamat = phase.shape[1]
 
+        # Map the Prt format `phamat` dim order (11, 12, 33, 34[, 22, 44]) to the
+        # plugin's order (11, 12, 22, 33, 34, 44)
         if n_phamat == 4:
             expand_idx = [0, 1, 0, 2, 3, 2]
         elif n_phamat == 6:
-            expand_idx = [0, 1, 2, 3, 4, 5]
+            expand_idx = [0, 1, 4, 2, 3, 5]
         else:
             raise ValueError(f"unexpected 'phamat' size {n_phamat}")
 

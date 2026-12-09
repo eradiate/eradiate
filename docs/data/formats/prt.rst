@@ -66,6 +66,28 @@ Data variables
         :math:`p_{11}`.  Legendre expansions of the other phase matrix
         components are not part of this format.
 
+.. list-table:: Mapping of dimensions in the Prt-Core v1 format to the libRadtran equivalent.
+    :header-rows: 1
+
+    - *
+      * Eradiate
+      * libRadtran
+    - * Spectral dimension
+      * ``w``
+      * ``nlam``
+    - * Phase matrix coefficients
+      * ``phamat``
+      * ``phamat``
+    - * Angular data points (maximum)
+      * ``iangle``
+      * ``nthetamax``
+    - * Angular data points (per wavelength)
+      * ``nangles``
+      * ``ntheta``
+    - * Legendre coefficients
+      * ``imom``
+      * ``nmommax``
+
 Normalization conventions
     The (1,1) element of the phase matrix :math:`p_{11} (\mu)` follows the
     4π-normalized convention, normalizing the µ-parametrized phase function to
@@ -106,32 +128,22 @@ Normalization conventions
     * The number of ``phamat`` values implicitly defines the scattering particle
       shape: 1 or 4 means spherical particles, 6 means spheroidal particles
 
-.. list-table:: Mapping of dimensions in the Prt-Core v1 format to the libRadtran equivalent.
-    :header-rows: 1
+Phase matrix symmetries
+    The stored components fill the block-diagonal phase matrix of randomly
+    oriented particles with a plane of symmetry:
 
-    - *
-      * Eradiate
-      * libRadtran
-    - * Spectral dimension
-      * ``w``
-      * ``nlam``
-    - * Phase matrix coefficients
-      * ``phamat``
-      * ``phamat``
-    - * Angular data points (maximum)
-      * ``iangle``
-      * ``nthetamax``
-    - * Angular data points (per wavelength)
-      * ``nangles``
-      * ``ntheta``
-    - * Legendre coefficients
-      * ``imom``
-      * ``nmommax``
+    .. math::
 
-.. seealso::
+        \mathbf{P}(\mu) = \begin{bmatrix}
+            p_{11} & p_{12} & 0 & 0 \\
+            p_{12} & p_{22} & 0 & 0 \\
+            0 & 0 & p_{33} & p_{34} \\
+            0 & 0 & -p_{34} & p_{44}
+        \end{bmatrix}
 
-   The full specification of the ``aer_core_v2`` format:
-   :ref:`sec-data_formats-aer_core_v2`
+    For spherical particles, :math:`p_{22} = p_{11}` and :math:`p_{44} = p_{33}`.
+    Therefore, only 4 ``phamat`` values are enough to describe spherical
+    particles (all 6 are required for spheroidal particles).
 
 .. _sec-data_formats-prt_ext_units:
 
