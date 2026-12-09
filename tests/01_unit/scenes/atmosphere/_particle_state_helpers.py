@@ -6,14 +6,10 @@ import xarray as xr
 
 from eradiate.data.convert import make_prt_ms_v1, make_prt_v1
 from eradiate.grid import CartesianGrid
+from eradiate.radprops._particles import _PHAMAT_LABELS as PHAMAT_LABELS
 from eradiate.scenes.atmosphere import ParticleMSComponent
 from eradiate.scenes.geometry import PlaneParallelGeometry
 from eradiate.units import unit_registry as ureg
-
-PHAMAT_LABELS = {
-    4: ["11", "12", "33", "34"],
-    6: ["11", "12", "22", "33", "34", "44"],
-}
 
 
 def make_properties_dataset(
