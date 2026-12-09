@@ -154,8 +154,8 @@ class GriddedParticlePhaseFunction(PhaseFunction):
         """
         Convert ``self.phase_data(si)`` into kernel-ready arrays: restructure
         the NaN-padded ``mu`` and ``phase`` arrays into the flat CSR form the
-        ``particlephase`` kernel plugin expects, expand the reduced Mueller
-        matrix representation, and derive the scattering weight
+        ``particlephase`` kernel plugin expects, expand 4-component phase
+        matrix tables to 6 components, and derive the scattering weight
         (``ext * ssa``).
 
         Parameters
@@ -181,12 +181,11 @@ class GriddedParticlePhaseFunction(PhaseFunction):
 
         n_phamat = phase.shape[1]
 
-        # Map the Prt format `phamat` dim order (11, 12, 33, 34[, 22, 44]) to the
-        # plugin's order (11, 12, 22, 33, 34, 44)
+        # The plugin takes 6 phamat components in Prt order (11, 12, 33, 34, 22, 44)
         if n_phamat == 4:
-            expand_idx = [0, 1, 0, 2, 3, 2]
+            expand_idx = [0, 1, 2, 3, 0, 2]  # Spherical tables have 22 = 11 and 44 = 33
         elif n_phamat == 6:
-            expand_idx = [0, 1, 4, 2, 3, 5]
+            expand_idx = [0, 1, 2, 3, 4, 5]
         else:
             raise ValueError(f"unexpected 'phamat' size {n_phamat}")
 
