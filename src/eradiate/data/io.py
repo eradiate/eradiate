@@ -175,7 +175,7 @@ def voxelflux_to_voxel_ds(ds: xr.Dataset) -> xr.Dataset:
     ds_in = np.zeros((n_ws, n_X, n_Y, n_Z, 6))
     ds_out = np.zeros((n_ws, n_X, n_Y, n_Z, 6))
 
-    for i, w in enumerate(ds.w.values):
+    for i in range(n_ws):
         flux = ds["flux"].isel(sza=0, saa=0, w=i).values
 
         Xinl = flux[1, 0, :-1, :-1, :-1].reshape(n_X, n_Y, n_Z, 1)

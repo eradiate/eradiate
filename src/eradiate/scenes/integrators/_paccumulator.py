@@ -22,16 +22,6 @@ class PAccumulatorIntegrator(Integrator):
     Moment estimation is not yet implemented.
     """
 
-    min_depth: int | None = documented(
-        attrs.field(default=None, converter=attrs.converters.optional(int)),
-        doc="Minimum path depth in the generated measure data (where -1 "
-        "corresponds to ∞). A value of 1 will display only visible emitters. 2 "
-        "computes only direct illumination (no multiple scattering), etc. If "
-        "unset, the kernel default value (-1) is used.",
-        type="int or None",
-        init_type="int, optional",
-    )
-
     max_depth: int | None = documented(
         attrs.field(default=None, converter=attrs.converters.optional(int)),
         doc="Longest path depth in the generated measure data (where -1 "
@@ -81,8 +71,6 @@ class PAccumulatorIntegrator(Integrator):
 
         if self.timeout is not None:
             result["timeout"] = self.timeout
-        if self.min_depth is not None:
-            result["min_depth"] = self.min_depth
         if self.max_depth is not None:
             result["max_depth"] = self.max_depth
         if self.rr_depth is not None:

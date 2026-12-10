@@ -52,12 +52,11 @@ class VoxelFluxMeasure(Measure):
 
     @voxel_resolution.validator
     def _voxel_resolution_validator(self, attribute, value):
-        if value is not None:
-            if (value[0] <= 0) or (value[1] <= 0) or (value[2] <= 0):
-                raise ValueError(
-                    f"While initializing {attribute}: "
-                    f"Voxel resolution must be positive, got {value}"
-                )
+        if value is not None and any(v <= 0 for v in value):
+            raise ValueError(
+                f"While initializing {attribute}: "
+                f"Voxel resolution must be positive, got {value}"
+            )
 
     bounding_box: BoundingBox | None = documented(
         attrs.field(
@@ -83,18 +82,6 @@ class VoxelFluxMeasure(Measure):
         type="bool",
         init_type="bool",
         default="False",
-    )
-
-    apply_sample_scale: bool = documented(
-        attrs.field(
-            default=True,
-            converter=bool,
-            validator=attrs.validators.instance_of(bool),
-        ),
-        doc="If ``True``, the sample scale will be applied to the measure.",
-        type="bool",
-        init_type="bool",
-        default="True",
     )
 
     @property
@@ -131,7 +118,6 @@ class VoxelFluxMeasure(Measure):
             "res_y": self.voxel_resolution[1],
             "res_z": self.voxel_resolution[2],
             "surface_flux": self.surface_flux,
-            "apply_sample_scale": self.apply_sample_scale,
         }
 
         if self.bounding_box:

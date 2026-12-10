@@ -44,7 +44,6 @@ from ..scenes.illumination._isotropic_periodic import (
     IsotropicPeriodicIllumination,
 )
 from ..scenes.integrators import (
-    PAccumulatorDebugIntegrator,
     PAccumulatorIntegrator,
     integrator_factory,
 )
@@ -112,9 +111,7 @@ class AccumulatorExperiment(EarthObservationExperiment):
         attrs.field(
             factory=PAccumulatorIntegrator,
             converter=integrator_factory.convert,
-            validator=attrs.validators.instance_of(
-                (PAccumulatorIntegrator, PAccumulatorDebugIntegrator)
-            ),
+            validator=attrs.validators.instance_of(PAccumulatorIntegrator),
         ),
         doc="Monte Carlo integration algorithm specification. "
         "The :class:`.PAccumualtorIntegrator` is the only compatible integrator "
@@ -235,11 +232,13 @@ class AccumulatorExperiment(EarthObservationExperiment):
             # comply with the atmosphere's vertical extent.
             if isinstance(self.atmosphere, MolecularAtmosphere):
                 check_geometry_atmosphere(self.geometry, self.atmosphere)
-            if isinstance(self.atmosphere, HeterogeneousAtmosphere):
-                if self.atmosphere.molecular_atmosphere is not None:
-                    check_geometry_atmosphere(
-                        self.geometry, self.atmosphere.molecular_atmosphere
-                    )
+            if (
+                isinstance(self.atmosphere, HeterogeneousAtmosphere)
+                and self.atmosphere.molecular_atmosphere is not None
+            ):
+                check_geometry_atmosphere(
+                    self.geometry, self.atmosphere.molecular_atmosphere
+                )
 
             # Override atmosphere geometry with experiment geometry
             self.atmosphere.geometry = self.geometry
@@ -253,14 +252,14 @@ class AccumulatorExperiment(EarthObservationExperiment):
         """
         Ensures that the integrator is compatible with the atmosphere and geometry.
         """
-        if isinstance(
-            self.integrator, (PAccumulatorIntegrator, PAccumulatorDebugIntegrator)
+        if (
+            isinstance(self.integrator, PAccumulatorIntegrator)
+            and self.periodic_box is not None
         ):
-            if self.periodic_box is not None:
-                self.integrator = attrs.evolve(
-                    self.integrator,
-                    periodic_box=self.periodic_box,
-                )
+            self.integrator = attrs.evolve(
+                self.integrator,
+                periodic_box=self.periodic_box,
+            )
 
     def _normalize_illumination(self) -> None:
         """
@@ -308,21 +307,19 @@ class AccumulatorExperiment(EarthObservationExperiment):
         }
 
         # Determine the parent types to look for based on the provided flags
-        parent_type = []
-        for flag in FilterFlags:
-            if flag in filter_flags:
-                parent_type.append(filter_flag_to_mi[flag])
-        parent_type = tuple(parent_type)
+        parent_type = tuple(
+            filter_flag_to_mi[flag] for flag in FilterFlags if flag in filter_flags
+        )
 
         obj_wrapper = eradiate.kernel.mi_traverse(self.mi_scene.obj)
         filter_paths = []
         for k, v in obj_wrapper.parameters.properties.items():
-            value, value_type, node, flags = v
+            _, _, node, _ = v
 
             keep_param = True
             keep_param &= k.endswith(".filter")
             keep_param &= isinstance(node, parent_type)
-            if mi.BSDF == parent_type or mi.BSDF in parent_type:
+            if parent_type == mi.BSDF or mi.BSDF in parent_type:
                 keep_param &= node.class_name() != "Null"
 
             if keep_param:
@@ -330,9 +327,7 @@ class AccumulatorExperiment(EarthObservationExperiment):
 
         return filter_paths
 
-    def update_depth(
-        self, min_depth: int | None = None, max_depth: int | None = None
-    ) -> None:
+    def update_depth(self, max_depth: int | None = None) -> None:
         """
         Update the filter parameter in the kernel dictionary. The parameter path
         to the filter can be listed using `get_filter_parameter_paths`. Note
@@ -344,9 +339,6 @@ class AccumulatorExperiment(EarthObservationExperiment):
             Mapping from filter parameter path to filter type.
         """
 
-        if min_depth is not None:
-            self.integrator.min_depth = min_depth
-
         if max_depth is not None:
             self.integrator.max_depth = max_depth
 
@@ -355,14 +347,7 @@ class AccumulatorExperiment(EarthObservationExperiment):
 
         obj_wrapper = eradiate.kernel.mi_traverse(self.mi_scene.obj)
         for k, v in obj_wrapper.parameters.properties.items():
-            value, value_type, node, flags = v
-            if (
-                ("min_depth" in k)
-                and isinstance(node, mi.Integrator)
-                and (min_depth is not None)
-            ):
-                obj_wrapper.parameters[k] = min_depth
-
+            _, _, node, _ = v
             if (
                 "max_depth" in k
                 and isinstance(node, mi.Integrator)
@@ -439,7 +424,7 @@ class AccumulatorExperiment(EarthObservationExperiment):
         param_path = None
         obj_wrapper = eradiate.kernel.mi_traverse(self.mi_scene.obj)
         for k, v in obj_wrapper.parameters.properties.items():
-            value, value_type, node, flags = v
+            _, _, node, _ = v
             keep_param = True
 
             keep_param &= k.endswith(".to_world")
