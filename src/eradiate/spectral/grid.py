@@ -582,15 +582,17 @@ class CKDSpectralGrid(SpectralGrid):
         wmins_m = self.wmins.m_as(w_u)
         wmaxs_m = self.wmaxs.m_as(w_u)
 
-        # Build spectral mesh used to interpolate
-        w_m = np.unique(np.concatenate((wmins_m, wmaxs_m)))
-        # Note the handling of numeric precision-induced min and max bin bound
-        # mismatch was removed from the previous implementation because
-        # consistency is enforced upon initialization
+        # Build integration mesh from bin bounds and SRF nodes. The SRF nodes
+        # are need, otherwise an SRF supported within a single bin evaluates to
+        # zero at all mesh nodes and no bin is selected
+        srf_w_m = srf.wavelengths.m_as(w_u)
+        w_m = np.unique(np.concatenate((wmins_m, wmaxs_m, srf_w_m)))
 
         # Detect spectral bins on which the SRF takes nonzero values
         cumsum = np.concatenate(([0], srf.integrate_cumulative(w_m * w_u).m_as(w_u)))
-        selected = cumsum[:-1] != cumsum[1:]
+        imins = np.searchsorted(w_m, wmins_m)
+        imaxs = np.searchsorted(w_m, wmaxs_m)
+        selected = cumsum[imins] != cumsum[imaxs]
 
         # Build a new spectral grid that only contains selected bins
         return CKDSpectralGrid(self.wmins[selected], self.wmaxs[selected])
