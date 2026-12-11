@@ -264,12 +264,20 @@ def test_ckd_grid_select_uniform_srf(uniform_bounds, expected_selected_wcenters)
             },
             [510, 520, 530, 560, 570, 580, 590] * ureg.nm,
         ),
+        (
+            {
+                "wavelengths": [551.0, 552.0, 553.0, 554.0],
+                "values": [0, 1, 1, 0] * ureg.dimensionless,
+            },
+            [550.0] * ureg.nm,
+        ),
     ],
     ids=[
         "connected_1",
         "connected_2",
         "connected_3",
         "nonconnected",
+        "single_bin",
     ],
 )
 def test_ckd_grid_select_band_srf(band_srf_kwargs, expected_selected_wcenters):
