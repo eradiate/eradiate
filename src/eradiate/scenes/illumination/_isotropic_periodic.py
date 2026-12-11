@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import attrs
 
-from ._core import Illumination
+from ._core import Illumination, _medium_template
 from ..core import BoundingBox, NodeSceneElement
 from ..spectra import SolarIrradianceSpectrum, Spectrum, spectrum_factory
 from ...attrs import define, documented
@@ -65,6 +65,7 @@ class IsotropicPeriodicIllumination(Illumination):
     def template(self) -> dict:
         result = {
             "type": "isotropicperiodic",
+            **_medium_template(self.id),
         }
 
         result["pbox_min"] = self.periodic_box.min.m_as(uck.get("length"))

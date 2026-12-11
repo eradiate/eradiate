@@ -41,7 +41,7 @@ def voxelflux_to_raytran(
     data: xr.Dataset, w: float, export_path: str | None = None
 ) -> pd.DataFrame:
     """
-    Converts the results of a `VoxelFluxMeasure` to the Raytran format, returned
+    Converts the results of a `VoxelFluxAccumulator` to the Raytran format, returned
     in a  ``pandas.DataFrame``. Can optionally save the converted data to a csv
     file by specifying the ``export_path``.
 
@@ -139,8 +139,8 @@ def voxelflux_to_raytran(
 
 def voxelflux_to_voxel_ds(ds: xr.Dataset) -> xr.Dataset:
     """
-    Converts the results of a `VoxelFluxMeasure` to the `XArray.Dataset` equivalent
-    of the Raytran format. Whilst the `VoxelFluxMeasure` format is compact, it
+    Converts the results of a `VoxelFluxAccumulator` to the `XArray.Dataset` equivalent
+    of the Raytran format. Whilst the `VoxelFluxAccumulator` format is compact, it
     can be hard to manipulate. The 'voxel' dataset version is more intuitive but
     includes redundancy. Its dimensions are [w,x_index,y_index,z_index,faces] with:
 

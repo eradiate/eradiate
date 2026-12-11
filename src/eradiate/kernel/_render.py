@@ -6,6 +6,7 @@ from typing import Any
 
 import attrs
 import mitsuba as mi
+import numpy as np
 from tqdm.auto import tqdm
 
 from ._kernel_dict import KernelSceneParameterMap
@@ -282,7 +283,7 @@ def mi_render(
     ctxs: list[KernelContext],
     spp: int = 0,
     seed_state: SeedState | None = None,
-) -> dict[Any, mi.Bitmap]:
+) -> dict[Any, dict[str, tuple[mi.Bitmap | np.ndarray, int]]]:
     """
     Render a Mitsuba scene multiple times given specified contexts and sensor
     indices.
@@ -313,7 +314,10 @@ def mi_render(
         A nested dictionary mapping context and sensor indices to
         ``(bitmap, spp)`` pairs, where ``spp`` is the sample count actually
         rendered (samplers other than ``independent`` may round the requested
-        count up, see :func:`.effective_spp`).
+        count up, see :func:`.effective_spp`). If the scene has
+        accumulators, the data they collect when rendering a sensor are stored
+        next to its bitmap as Numpy arrays, under the key
+        ``"<sensor_id>/<accumulator_id>"``.
 
     Notes
     -----
@@ -325,6 +329,7 @@ def mi_render(
         seed_state = get_seed_state()
 
     results = {}
+    accumulators = mi_scene.obj.accumulators()
 
     # Loop on contexts
     with tqdm(
@@ -374,11 +379,18 @@ def mi_render(
                 finally:
                     sampler.set_sample_count(scene_spp)
 
-                # Store result in a new Bitmap object
-                results.setdefault(siah, {})[mi_sensor.id()] = (
+                # Copy results: they are overwritten by the next render
+                sensor_id = mi_sensor.id()
+                result = results.setdefault(siah, {})
+                result[sensor_id] = (
                     mi.Bitmap(mi_sensor.film().bitmap()),
                     rendered_spp,
                 )
+                for x in accumulators:
+                    result[f"{sensor_id}/{x.id()}"] = (
+                        np.array(x.develop()),
+                        rendered_spp,
+                    )
 
             pbar.update()
 

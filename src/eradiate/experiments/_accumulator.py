@@ -6,13 +6,14 @@ import warnings
 
 import attrs
 import mitsuba as mi
+import numpy as np
 import pint
 import pinttr
 import xarray as xr
 
 import eradiate
 
-from . import EarthObservationExperiment, Experiment, MeasureRegistry
+from ._core import EarthObservationExperiment, Experiment, MeasureRegistry
 from ._helpers import (
     check_geometry_atmosphere,
     surface_converter,
@@ -22,6 +23,12 @@ from ..attrs import define, documented, get_doc
 from ..frame import AzimuthConvention
 from ..pipelines.accumulator import build_pipeline
 from ..pipelines.engine import Pipeline
+from ..scenes.accumulators import (
+    Accumulator,
+    CountAccumulator,
+    accumulator_factory,
+    normalize_accumulator_ids,
+)
 from ..scenes.atmosphere import (
     Atmosphere,
     HeterogeneousAtmosphere,
@@ -32,7 +39,6 @@ from ..scenes.atmosphere import (
 from ..scenes.biosphere import Canopy, biosphere_factory
 from ..scenes.bsdfs import LambertianBSDF
 from ..scenes.core import BoundingBox, SceneElement
-from ..scenes.filters import FilterFlags, FilterType
 from ..scenes.geometry import (
     PlaneParallelGeometry,
     SceneGeometry,
@@ -47,13 +53,7 @@ from ..scenes.integrators import (
     PAccumulatorIntegrator,
     integrator_factory,
 )
-from ..scenes.measure import (
-    AbsorbedFluxMeasure,
-    CountMeasure,
-    Measure,
-    VoxelFluxMeasure,
-    measure_factory,
-)
+from ..scenes.measure import Measure, NullMeasure, measure_factory
 from ..scenes.shapes import RectangleShape
 from ..scenes.surface import BasicSurface, CentralPatchSurface
 from ..units import unit_context_config as ucc
@@ -66,9 +66,8 @@ logger = logging.getLogger(__name__)
 class AccumulatorExperiment(EarthObservationExperiment):
     """
     Simulate radiation in a scene with an explicit canopy and atmosphere.
-    Accumulates quantities defined by the measures used. See `.measures`
-    for the list of supported measures. This experiment assumes that the surface
-    is plane and accounts for ground unit cell padding.
+    Accumulates quantities defined by :attr:`accumulators`. This experiment
+    assumes that the surface is plane and accounts for ground unit cell padding.
 
     Warnings
     --------
@@ -81,30 +80,28 @@ class AccumulatorExperiment(EarthObservationExperiment):
     * This experiment integrator is a forward tracer. This can imply higher
     variance and might require a larger number of samples. Periodic boundaries
     can be used to conserve energy within an region of interest.
+    * Results consist of one :class:`xarray.DataTree` per measure, with one
+      dataset per accumulator at path ``<accumulator type>/<accumulator id>``.
     """
 
     measures: MeasureRegistry = documented(
         attrs.field(
-            factory=lambda: MeasureRegistry([CountMeasure()]),
+            factory=lambda: MeasureRegistry([NullMeasure()]),
             converter=lambda value: MeasureRegistry(
                 pinttr.util.always_iterable(value)
                 if not isinstance(value, dict)
                 else [measure_factory.convert(value)]
             ),
             validator=attrs.validators.deep_iterable(
-                member_validator=attrs.validators.instance_of(
-                    (CountMeasure, AbsorbedFluxMeasure, VoxelFluxMeasure)
-                ),
+                member_validator=attrs.validators.instance_of(NullMeasure),
             ),
         ),
         doc=get_doc(Experiment, "measures", "doc")
-        + "\n Warning: Currently the Accumulator experiment only accepts "
-        ":class:`.CountMeasure`, :class:`.AbsorbedFluxMeasure`, and "
-        ":class:`.VoxelFluxMeasure`",
+        + " The accumulator experiment only accepts :class:`.NullMeasure`.",
         type=".MeasureRegistry",
         init_type="list of :class:`.Measure` or list of dict or "
         ":class:`.Measure` or dict",
-        default=":class:`CountMeasure() <.CountMeasure>`",
+        default=":class:`NullMeasure() <.NullMeasure>`",
     )
 
     integrator: PAccumulatorIntegrator = documented(
@@ -116,12 +113,29 @@ class AccumulatorExperiment(EarthObservationExperiment):
         doc="Monte Carlo integration algorithm specification. "
         "The :class:`.PAccumualtorIntegrator` is the only compatible integrator "
         "with the accumulator experiment. It is a particle (forward) tracing "
-        "algorithm that delegates accumulation of various measures to the measure. "
+        "algorithm that delegates accumulation to the :attr:`accumulators`. "
         "This parameter can be specified as a dictionary which will be "
         "interpreted by :data:`.integrator_factory`.",
         type=":class:`.PAccumulatorIntegrator`",
         init_type=":class:`.PAccumulatorIntegrator` or dict",
         default=":class:`.PAccumulatorIntegrator`",
+    )
+
+    accumulators: list[Accumulator] = documented(
+        attrs.field(
+            factory=lambda: [CountAccumulator()],
+            converter=lambda value: [accumulator_factory.convert(x) for x in value],
+            validator=attrs.validators.deep_iterable(
+                member_validator=attrs.validators.instance_of(Accumulator)
+            ),
+        ),
+        doc="List of accumulators, which define the recorded quantities. The "
+        "passed list may contain dictionaries, which will be interpreted by "
+        ":data:`.accumulator_factory`. Accumulator IDs must be unique and are "
+        "generated if unset.",
+        type="list of :class:`.Accumulator`",
+        init_type="list of :class:`.Accumulator` or dict, optional",
+        default=":class:`CountAccumulator() <.CountAccumulator>`",
     )
 
     # Currently, only the plane parallel geometry is supported
@@ -221,6 +235,7 @@ class AccumulatorExperiment(EarthObservationExperiment):
         self._normalize_atmosphere()
         self._normalize_integrator()
         self._normalize_illumination()
+        normalize_accumulator_ids(self.accumulators)
 
     def _normalize_atmosphere(self) -> None:
         """
@@ -250,22 +265,19 @@ class AccumulatorExperiment(EarthObservationExperiment):
 
     def _normalize_integrator(self) -> None:
         """
-        Ensures that the integrator is compatible with the atmosphere and geometry.
+        Set the periodic box of the integrator. This is done on a copy, so that
+        an integrator can be passed to several experiments.
         """
-        if (
-            isinstance(self.integrator, PAccumulatorIntegrator)
-            and self.periodic_box is not None
-        ):
+        if self.periodic_box is not None:
             self.integrator = attrs.evolve(
-                self.integrator,
-                periodic_box=self.periodic_box,
+                self.integrator, periodic_box=self.periodic_box
             )
 
     def _normalize_illumination(self) -> None:
         """
         Ensures that the illumination source is compatible with the atmosphere and geometry.
         """
-        if isinstance(
+        if self.periodic_box is not None and isinstance(
             self.illumination,
             (DirectionalPeriodicIllumination, IsotropicPeriodicIllumination),
         ):
@@ -277,104 +289,6 @@ class AccumulatorExperiment(EarthObservationExperiment):
     def _dataset_metadata(self, measure: Measure) -> dict[str, str]:
         result = super()._dataset_metadata(measure)
         return result
-
-    def get_filter_parameter_paths(self, filter_flags: str | FilterFlags) -> list[str]:
-        """
-        Get the path to the filter parameters in the kernel dictionnary. Note
-        that this method will initialise the kernel dictionary if not already done.
-
-        Parameters
-        ----------
-        filter_flags: FilterFlags
-            Indicates which filter parameters should be retrieved.
-
-        Returns
-        -------
-        list[str]
-            List of filter of parameter paths.
-        """
-        if self.mi_scene is None:
-            self.init()
-
-        if isinstance(filter_flags, str):
-            filter_flags = FilterFlags[filter_flags.upper()]
-
-        # Mapping from flags to Mitsuba types, to be used when traversing the scene.
-        filter_flag_to_mi = {
-            FilterFlags.BSDF: mi.BSDF,
-            FilterFlags.SHAPE: mi.Shape,
-            FilterFlags.PHASE: mi.PhaseFunction,
-        }
-
-        # Determine the parent types to look for based on the provided flags
-        parent_type = tuple(
-            filter_flag_to_mi[flag] for flag in FilterFlags if flag in filter_flags
-        )
-
-        obj_wrapper = eradiate.kernel.mi_traverse(self.mi_scene.obj)
-        filter_paths = []
-        for k, v in obj_wrapper.parameters.properties.items():
-            _, _, node, _ = v
-
-            keep_param = True
-            keep_param &= k.endswith(".filter")
-            keep_param &= isinstance(node, parent_type)
-            if parent_type == mi.BSDF or mi.BSDF in parent_type:
-                keep_param &= node.class_name() != "Null"
-
-            if keep_param:
-                filter_paths.append(k)
-
-        return filter_paths
-
-    def update_depth(self, max_depth: int | None = None) -> None:
-        """
-        Update the filter parameter in the kernel dictionary. The parameter path
-        to the filter can be listed using `get_filter_parameter_paths`. Note
-        that this method will initialise the kernel dictionary if not already done.
-
-        Parameters
-        ----------
-        filter_dict : dict[str, FilterType]
-            Mapping from filter parameter path to filter type.
-        """
-
-        if max_depth is not None:
-            self.integrator.max_depth = max_depth
-
-        if self.mi_scene is None:
-            self.init()
-
-        obj_wrapper = eradiate.kernel.mi_traverse(self.mi_scene.obj)
-        for k, v in obj_wrapper.parameters.properties.items():
-            _, _, node, _ = v
-            if (
-                "max_depth" in k
-                and isinstance(node, mi.Integrator)
-                and (max_depth is not None)
-            ):
-                obj_wrapper.parameters[k] = max_depth
-
-        obj_wrapper.parameters.update()
-
-    def update_filters(self, filter_dict: dict[str, FilterType]) -> None:
-        """
-        Update the filter parameter in the kernel dictionary. The parameter path
-        to the filter can be listed using `get_filter_parameter_paths`. Note
-        that this method will initialise the kernel dictionary if not already done.
-
-        Parameters
-        ----------
-        filter_dict : dict[str, FilterType]
-            Mapping from filter parameter path to filter type.
-        """
-        if self.mi_scene is None:
-            self.init()
-
-        obj_wrapper = eradiate.kernel.mi_traverse(self.mi_scene.obj)
-        for param_path, filter_value in filter_dict.items():
-            obj_wrapper.parameters[param_path] = filter_value
-        obj_wrapper.parameters.update()
 
     def update_illumination(
         self,
@@ -455,25 +369,50 @@ class AccumulatorExperiment(EarthObservationExperiment):
         # Run pipelines
         for i in measures:
             measure = self.measures[i]
-            pipeline: Pipeline = self.pipeline(measure)
-            inputs = self._pipeline_inputs(i)
-            outputs = pipeline.get_nodes_by_metadata(final=True, kind="data")
-            result = pipeline.execute(outputs=outputs, inputs=inputs)
-            self.results[measure.id] = xr.Dataset({var: result[var] for var in outputs})
+            datasets = {}
 
-    def pipeline(self, measure: Measure | int | str) -> Pipeline:
-        # Inherit docstring
-        if isinstance(measure, (int, str)):
-            measure = self.measures.resolve(measure)
-        config = self._pipeline_config(measure)
-        return build_pipeline(config)
+            for accumulator in self.accumulators:
+                pipeline = self.pipeline(measure, accumulator)
+                inputs = self._pipeline_inputs(i, accumulator)
+                outputs = pipeline.get_nodes_by_metadata(final=True, kind="data")
+                result = pipeline.execute(outputs=outputs, inputs=inputs)
+                datasets[f"/{accumulator.kernel_type}/{accumulator.id}"] = xr.Dataset(
+                    {var: result[var] for var in outputs},
+                    attrs=measure.dataset_attrs(),
+                )
 
-    def _pipeline_inputs(self, i_measure: int):
-        # This convenience function collects pipeline inputs for a specific measure
+            self.results[measure.id] = xr.DataTree.from_dict(datasets)
+
+    def pipeline(
+        self, measure: Measure | int | str, accumulator: Accumulator
+    ) -> Pipeline:
+        """
+        Return the post-processing pipeline for a given measure and accumulator.
+
+        Parameters
+        ----------
+        measure : .Measure or int or str
+            Measure for which the pipeline is generated.
+
+        accumulator : .Accumulator
+            Accumulator for which the pipeline is generated.
+
+        Returns
+        -------
+        .Pipeline
+        """
+        return build_pipeline(self._pipeline_config(accumulator))
+
+    def _pipeline_inputs(self, i_measure: int, accumulator: Accumulator):
+        # This convenience function collects pipeline inputs for a specific
+        # measure and accumulator
         measure = self.measures[i_measure]
-        config = self._pipeline_config(measure)
+        config = self._pipeline_config(accumulator)
         result = {
-            "tensors": measure.mi_results,
+            "tensors": {
+                si: {"spp": x["spp"], "data": x["accumulators"][accumulator.id]}
+                for si, x in measure.mi_results.items()
+            },
             "spectral_grid": self.spectral_grids[i_measure],
             "ckd_quads": self.ckd_quads[i_measure],
             "illumination": self.illumination,
@@ -484,7 +423,7 @@ class AccumulatorExperiment(EarthObservationExperiment):
         }
         return result
 
-    def _pipeline_config(self, measure):
+    def _pipeline_config(self, accumulator: Accumulator) -> dict:
         result = {}
 
         # Which mode is selected?
@@ -492,16 +431,30 @@ class AccumulatorExperiment(EarthObservationExperiment):
         result["mode_id"] = mode.id
 
         # Which physical variable are we processing?
-        result["var_name"], result["var_metadata"] = measure.var
+        result["var_name"], result["var_metadata"] = accumulator.var
 
-        # How to convert the raw tensor to a dataarray. Can either be a
-        # `dict` or a `Callable[[mi.TensorXf], xr.DataArray]`.
-        result["tensor_to_dataarray"] = getattr(measure, "tensor_to_dataarray", None)
+        # How to convert the raw data to a dataarray
+        result["tensor_to_dataarray"] = accumulator.tensor_to_dataarray
 
         return result
 
     def _context_kwargs(self) -> dict[str, t.Any]:
         kwargs = {}
+
+        # Emitters placed inside the atmosphere must declare its medium
+        if self.atmosphere is not None and isinstance(
+            self.illumination,
+            (DirectionalPeriodicIllumination, IsotropicPeriodicIllumination),
+        ):
+            # Emission starts just below the center of the top face: offset
+            # the point, the atmosphere and the box may be equally tall
+            box = self.illumination.periodic_box
+            origin = 0.5 * (box.min + box.max) + box.extents * [0.0, 0.0, 0.5 - 1e-6]
+
+            if np.all(self.atmosphere.shape.contains(origin)):
+                kwargs[f"{self.illumination.id}.atmosphere_medium_id"] = (
+                    self.atmosphere.medium_id
+                )
 
         return kwargs
 
@@ -549,8 +502,11 @@ class AccumulatorExperiment(EarthObservationExperiment):
             canopy_width = 0.0 * ureg.m
 
         # Check sizes, compute surface size
-        if atmosphere is not None:
-            assert atmosphere_width > canopy_width
+        if atmosphere is not None and atmosphere_width <= canopy_width:
+            raise ValueError(
+                f"atmosphere width ({atmosphere_width}) must be larger than "
+                f"canopy width ({canopy_width}, padding included)"
+            )
         surface_width = self._default_surface_width
         if canopy_width > surface_width:
             surface_width = canopy_width
@@ -584,6 +540,7 @@ class AccumulatorExperiment(EarthObservationExperiment):
                 "illumination": self.illumination,
                 **{measure.id: measure for measure in self.measures},
                 "integrator": self.integrator,
+                **{x.id: x for x in self.accumulators},
             }
         )
 

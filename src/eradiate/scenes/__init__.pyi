@@ -1,3 +1,4 @@
+from . import accumulators as accumulators
 from . import atmosphere as atmosphere
 from . import biosphere as biosphere
 from . import bsdfs as bsdfs

@@ -540,6 +540,7 @@ class BoundingBox:
 # ------------------------------------------------------------------------------
 
 _FACTORIES = {
+    "accumulator": "accumulators.accumulator_factory",
     "atmosphere": "atmosphere.atmosphere_factory",
     "biosphere": "biosphere.biosphere_factory",
     "bsdf": "bsdfs.bsdf_factory",
@@ -583,6 +584,8 @@ def get_factory(element_type: str) -> Factory:
 
        * - Element type ID
          - Factory
+       * ``"accumulator"``
+         - :attr:`accumulator_factory`
        * ``"atmosphere"``
          - :attr:`atmosphere_factory`
        * ``"biosphere"``

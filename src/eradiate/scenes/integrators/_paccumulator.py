@@ -13,9 +13,9 @@ class PAccumulatorIntegrator(Integrator):
     """
     A thin interface to the particle accumualtor kernel plugin [``paccumulator``].
 
-    This integrator samples paths using random wolks starting from the emitter.
+    This integrator samples paths using random walks starting from the emitter.
     It supports multiple scattering and accounts for volume interactions.
-    The values it accumulate depend on the sensor.
+    The values it accumulates depend on the scene's accumulators.
 
     Warnings
     --------
@@ -60,6 +60,17 @@ class PAccumulatorIntegrator(Integrator):
             raise NotImplementedError(
                 "The paccumulator does not implement moment estimation yet."
             )
+
+    @property
+    def uses_eo_medium_api(self) -> bool:
+        """
+        Returns
+        -------
+        bool
+            Flags whether the integrator uses the medium API that allows the use
+            of extremum structures and piecewise media.
+        """
+        return True
 
     @property
     def kernel_type(self) -> str:

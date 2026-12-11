@@ -16,6 +16,7 @@ from ..._factory import Factory
 from ...attrs import define, documented, get_doc
 from ...config import settings
 from ...frame import AzimuthConvention, angles_to_direction
+from ...kernel import DictParameter
 from ...units import unit_context_config as ucc
 from ...units import unit_registry as ureg
 from ...validators import has_quantity, is_positive
@@ -66,6 +67,23 @@ class Illumination(NodeSceneElement, ABC):
         init_type=get_doc(NodeSceneElement, "id", "init_type"),
         default='"illumination"',
     )
+
+
+def _medium_template(illumination_id: str) -> dict:
+    """
+    Kernel dictionary entries that declare the medium in which an emitter is
+    placed. They are dropped if the context does not provide a medium ID.
+    """
+    key = f"{illumination_id}.atmosphere_medium_id"
+
+    return {
+        "medium.type": DictParameter(
+            lambda ctx: "ref" if key in ctx.kwargs else DictParameter.UNUSED
+        ),
+        "medium.id": DictParameter(
+            lambda ctx: ctx.kwargs.get(key, DictParameter.UNUSED)
+        ),
+    }
 
 
 def _azimuth_converter(value):

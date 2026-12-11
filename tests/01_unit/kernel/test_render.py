@@ -350,6 +350,37 @@ class TestMiRender:
                 for sensor_key in sensor_keys
             )
 
+    def test_accumulators(self, mode_mono):
+        """Accumulator data are stored next to the bitmap of each sensor."""
+        pbox = {"pbox_min": [-1, -1, -1], "pbox_max": [1, 1, 1]}
+        mi_scene = mi_load_dict(
+            {
+                "type": "scene",
+                "rectangle": {"type": "rectangle"},
+                "illumination": {
+                    "type": "directionalperiodic",
+                    "direction": [0, 0, -1],
+                    **pbox,
+                },
+                "sensor1": {"type": "nullsensor"},
+                "sensor2": {"type": "nullsensor"},
+                "integrator": {"type": "paccumulator", **pbox},
+                "foo": {"type": "count"},
+                "bar": {"type": "absorbedflux"},
+            }
+        )
+        ctx = KernelContext(spp={0: 10, 1: 20})
+        result = mi_render(mi_traverse(mi_scene), ctxs=[ctx])[ctx.si.as_hashable]
+
+        assert set(result) == {
+            f"{sensor}{accumulator}"
+            for sensor in ["sensor1", "sensor2"]
+            for accumulator in ["", "/foo", "/bar"]
+        }
+        for key, (data, spp) in result.items():
+            assert isinstance(data, np.ndarray if "/" in key else mi.Bitmap)
+            assert spp == (10 if key.startswith("sensor1") else 20)
+
     def test_spp_override_restored(self, mode_mono):
         """Sample count overrides do not leak into the scene's sampler."""
         mi_scene = mi_load_dict(

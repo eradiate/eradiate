@@ -7,7 +7,6 @@ from __future__ import annotations
 import warnings
 from typing import Callable
 
-import mitsuba as mi
 import numpy as np
 import pint
 import pinttrs
@@ -765,11 +764,11 @@ def gather_tensors(
     var_name: str,
     var_metadata: dict,
     tensors: dict,
-    tensor_to_dataarray: dict | Callable[[mi.TensorXf], xr.DataArray] | None,
+    tensor_to_dataarray: dict | Callable[[np.ndarray], xr.DataArray] | None,
     solar_angles: xr.Dataset,
 ) -> dict:
     """
-    Gather a collection of Mitsuba tensors into xarray data arrays.
+    Gather a collection of accumulator results into xarray data arrays.
 
     Parameters
     ----------
@@ -784,22 +783,20 @@ def gather_tensors(
         processed physical variable.
 
     tensors : dict
-        A dictionary mapping spectral loop indexes to the corresponding tensor.
+        A dictionary mapping spectral loop indexes to the corresponding data.
         Dictionary structure is as follows:
 
         .. code::
 
            {
-               <loop_index_0>: {
-                   {"bitmap": <bitmap_0>},
-                   {"spp": <sample_count_0>},
-               },
-               <loop_index_1>: {
-                   {"bitmap": <bitmap_1>},
-                   {"spp": <sample_count_1>},
-               },
+               <loop_index_0>: {"data": <array_0>, "spp": <sample_count_0>},
+               <loop_index_1>: {"data": <array_1>, "spp": <sample_count_1>},
                ...
            }
+
+    tensor_to_dataarray : dict or callable or None
+        Coordinates used to convert a Numpy array to a data array, or function
+        performing that conversion.
 
     solar_angles : Dataset, optional
         A dataset holding the solar angles associated with the processed
@@ -852,15 +849,11 @@ def gather_tensors(
         )
 
         name = "data"
-        # still need to determine how to generate dataarrays
-        # ideas:
-        # - pass a callable from a sensor, if no callable, then generate from raw.
-        # - pass a dim + coordinate xarray dictionary that is provided by the sensor.
         if isinstance(tensor_to_dataarray, dict) or tensor_to_dataarray is None:
             sensor_data[f"{var_name}_raw"].append(
-                xr.DataArray(
-                    result_dict[name].numpy(), coords=tensor_to_dataarray
-                ).expand_dims(dim=all_coords)
+                xr.DataArray(result_dict[name], coords=tensor_to_dataarray).expand_dims(
+                    dim=all_coords
+                )
             )
         elif isinstance(tensor_to_dataarray, Callable):
             sensor_data[f"{var_name}_raw"].append(

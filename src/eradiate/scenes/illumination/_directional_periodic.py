@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import attrs
 
-from ._core import AbstractDirectionalIllumination
+from ._core import AbstractDirectionalIllumination, _medium_template
 from ..core import BoundingBox, NodeSceneElement
 from ...attrs import define, documented
 from ...units import unit_context_kernel as uck
@@ -47,6 +47,7 @@ class DirectionalPeriodicIllumination(AbstractDirectionalIllumination):
         result = {
             "type": "directionalperiodic",
             "to_world": self._to_world,
+            **_medium_template(self.id),
         }
 
         result["pbox_min"] = self.periodic_box.min.m_as(uck.get("length"))

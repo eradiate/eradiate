@@ -5,6 +5,7 @@ import logging
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Generator, Sequence
+from fnmatch import fnmatchcase
 from typing import Any
 
 import attrs
@@ -184,17 +185,19 @@ class Experiment(ABC):
     )
 
     # Storage for results, for each computed measure
-    _results: dict[str, xr.Dataset] = attrs.field(factory=dict, repr=False)
+    _results: dict[str, xr.Dataset | xr.DataTree] = attrs.field(
+        factory=dict, repr=False
+    )
 
     @property
-    def results(self) -> dict[str, xr.Dataset]:
+    def results(self) -> dict[str, xr.Dataset | xr.DataTree]:
         """
         Post-processed simulation results.
 
         Returns
         -------
-        dict[str, Dataset]
-            Dictionary mapping measure IDs to xarray datasets.
+        dict[str, Dataset or DataTree]
+            Dictionary mapping measure IDs to xarray datasets (or data trees).
         """
         return self._results
 
@@ -449,6 +452,38 @@ def _extra_objects_converter(value: dict | None) -> dict:
     return result
 
 
+def _expand_tags(tags: dict[str, str | list[str]], kdict: KernelDict) -> str:
+    """
+    Convert tags to the kernel syntax, *i.e.* ``"tag1:id1,id2;tag2:id3"``.
+    Glob patterns are matched against the top-level names of the kernel
+    dictionary.
+    """
+    names = []
+    entries = []
+
+    for tag, patterns in tags.items():
+        ids = []
+
+        for pattern in pinttrs.util.always_iterable(patterns):
+            if any(c in pattern for c in "*?["):
+                # Only list names if needed
+                if len(names) == 0:
+                    names = list(dict.fromkeys(key.split(".", 1)[0] for key in kdict))
+                matches = [x for x in names if fnmatchcase(x, pattern)]
+                if not matches:
+                    raise ValueError(
+                        f"tag '{tag}': no kernel object matches pattern '{pattern}'"
+                    )
+                ids.extend(matches)
+            else:
+                # In the absence of glob directly append the ids
+                ids.append(pattern)
+
+        entries.append(f"{tag}:{','.join(ids)}")
+
+    return ";".join(entries)
+
+
 @define
 class EarthObservationExperiment(Experiment, ABC):
     """
@@ -509,6 +544,26 @@ class EarthObservationExperiment(Experiment, ABC):
         default="{}",
     )
 
+    tags: dict[str, str | list[str]] = documented(
+        attrs.field(
+            factory=dict,
+            converter=dict,
+            validator=attrs.validators.deep_mapping(
+                key_validator=attrs.validators.instance_of(str),
+                value_validator=attrs.validators.instance_of((str, list, tuple)),
+            ),
+        ),
+        doc="Tags used in the light path expressions of accumulators. Each tag "
+        "name is mapped to the kernel ID of a BSDF, shape or phase function, or "
+        "to a list of IDs. IDs may be glob patterns (*e.g.* "
+        '``"bsdf_*_Leaves"``), which are matched against the top-level names of '
+        "the kernel dictionary. Ignored if :attr:`kdict` has a ``tags`` entry. "
+        "Currently only used by :class:`.AccumulatorExperiment`.",
+        type="dict",
+        init_type="dict[str, str or list of str], optional",
+        default="{}",
+    )
+
     def kdict_base(self) -> KernelDict:
         # This is inefficient and exists at the moment only for debugging purposes
         return traverse(self.scene)[0]
@@ -518,6 +573,8 @@ class EarthObservationExperiment(Experiment, ABC):
         # element contributions
         kdict = self.kdict_base()
         kdict.update(self.kdict)
+        if self.tags and "tags" not in kdict:
+            kdict["tags"] = _expand_tags(self.tags, kdict)
         return kdict
 
     def kpmap_base(self) -> KernelSceneParameterMap:
@@ -718,6 +775,8 @@ class EarthObservationExperiment(Experiment, ABC):
 
         kdict_template, umap_template = traverse(self.scene)
         kdict_template.update(self.kdict)
+        if self.tags and "tags" not in kdict_template:
+            kdict_template["tags"] = _expand_tags(self.tags, kdict_template)
         umap_template.update(self.kpmap)
 
         try:
@@ -793,23 +852,23 @@ class EarthObservationExperiment(Experiment, ABC):
 
         # gather results and info from measures
         for ctx_index, spectral_group_dict in mi_results.items():
-            for sensor_id, (mi_bitmap, spp_rendered) in spectral_group_dict.items():
+            for key, (mi_result, spp_rendered) in spectral_group_dict.items():
+                sensor_id, _, accumulator_id = key.partition("/")
                 measure = sensor_to_measure[sensor_id]
-                result_imgs = {"spp": spp_rendered}
+                results = measure.mi_results.setdefault(ctx_index, {})
+                results["spp"] = spp_rendered
 
-                if isinstance(mi_bitmap, mi.Bitmap):
-                    splits = mi_bitmap.split()
+                if accumulator_id:
+                    results.setdefault("accumulators", {})[accumulator_id] = mi_result
+                else:
+                    splits = mi_result.split()
                     for split in splits:
                         if split[0] in mapping:
                             img = split[1]
                             # convert any result that has more than one channel
                             if img.pixel_format() != mi.Bitmap.PixelFormat.Y:
                                 img = convert_to_y_format(img)
-                            result_imgs[mapping[split[0]]] = img
-                elif isinstance(mi_bitmap, mi.TensorXf):
-                    result_imgs["data"] = mi_bitmap
-
-                measure.mi_results[ctx_index] = result_imgs
+                            results[mapping[split[0]]] = img
 
     def postprocess(self, measures: int | list[int] | None = None) -> None:
         # Inherit docstring
@@ -884,7 +943,7 @@ def run(
     measures: int | str | list[int | str] | None = None,
     spp: int = 0,
     seed_state: SeedState | None = None,
-) -> xr.Dataset | dict[str, xr.Dataset]:
+) -> xr.Dataset | xr.DataTree | dict[str, xr.Dataset | xr.DataTree]:
     """
     Run an Eradiate experiment. This function performs kernel scene assembly,
     runs the computation and post-processes the raw results. The output consists
@@ -912,10 +971,12 @@ def run(
 
     Returns
     -------
-    Dataset or dict[str, Dataset]
+    Dataset or DataTree or dict[str, Dataset or DataTree]
         If a single measure is processed, a single xarray dataset is returned.
         If several measures are processed, a dictionary mapping measure IDs to
-        the corresponding result dataset is returned.
+        the corresponding result dataset is returned. With an
+        :class:`.AccumulatorExperiment`, datasets are replaced with data trees
+        holding one dataset per accumulator.
 
     Notes
     -----
