@@ -21,6 +21,7 @@ class FactoryInfo:
 
 # List of (module, variable) pairs
 FACTORIES = [
+    ("eradiate.scenes.accumulators", "accumulator_factory"),
     ("eradiate.scenes.atmosphere", "atmosphere_factory"),
     ("eradiate.scenes.atmosphere", "particle_distribution_factory"),
     ("eradiate.scenes.biosphere", "biosphere_factory"),

@@ -1,6 +1,8 @@
 import mitsuba as mi
+import numpy as np
 import pytest
 
+from eradiate.attrs import AUTO
 from eradiate.scenes.accumulators import (
     AbsorbedFluxAccumulator,
     CountAccumulator,
@@ -27,6 +29,7 @@ from eradiate.units import unit_registry as ureg
             "max_depth": 3,
             "voxel_resolution": [1, 2, 3],
             "bounding_box": {"min": [-1, -1, -1], "max": [1, 1, 1]},
+            "periodic_box": {"min": [-2, -2, 0], "max": [2, 2, 1]},
         },
         {"bounding_box": {"center": [0, 0, 0], "edges": [1, 1, 1]}},
     ],
@@ -64,6 +67,28 @@ def test_accumulator_factory(mode_mono, type):
 def test_voxel_grid_accumulator_invalid(mode_mono, kwargs):
     with pytest.raises(ValueError):
         CountAccumulator(**kwargs)
+
+
+@pytest.mark.parametrize("periodic_box", [AUTO, None])
+def test_voxel_grid_accumulator_no_periodic_box(mode_mono, periodic_box):
+    # Without a box, none is passed to the kernel (outside an experiment,
+    # AUTO means none)
+    accumulator = CountAccumulator(periodic_box=periodic_box)
+    assert not {"pbox_min", "pbox_max"} & set(accumulator.template)
+
+
+def test_voxel_grid_accumulator_periodic_box(mode_mono):
+    # The box is passed to the kernel, in kernel units
+    with uck.override(length="km"):
+        template = CountAccumulator(
+            periodic_box={"min": [-1000, -1000, 0], "max": [1000, 1000, 1]}
+        ).template
+    np.testing.assert_allclose(template["pbox_min"], [-1, -1, 0])
+    np.testing.assert_allclose(template["pbox_max"], [1, 1, 0.001])
+
+    # Strings are rejected
+    with pytest.raises(TypeError):
+        CountAccumulator(periodic_box="auto")
 
 
 def test_flux_units(mode_mono):

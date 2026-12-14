@@ -76,6 +76,12 @@ Quick access
 
         ``eradiate.scenes.integrators``
 
+    .. grid-item-card:: :iconify:`material-symbols:data-usage height=1.5em` Accumulators
+        :link: module-eradiate.scenes.accumulators
+        :link-type: ref
+
+        ``eradiate.scenes.accumulators``
+
     .. grid-item-card:: :iconify:`material-symbols:looks height=1.5em` Spectra
         :link: module-eradiate.scenes.spectra
         :link-type: ref
@@ -399,6 +405,8 @@ Quick access
    AstroObjectIllumination
    ConstantIllumination
    SpotIllumination
+   DirectionalPatchIllumination
+   IsotropicPatchIllumination
 
 .. _module-eradiate.scenes.measure:
 
@@ -435,6 +443,7 @@ Quick access
    MultiRadiancemeterMeasure
    PerspectiveCameraMeasure
    FisheyeCameraMeasure
+   NullMeasure
 
 **Distant measure target definition**
 
@@ -520,6 +529,37 @@ Quick access
    PiecewiseVolPathIntegrator
    VolPathIntegrator
    VolPathMISIntegrator
+   PAccumulatorIntegrator
+
+.. _module-eradiate.scenes.accumulators:
+
+``eradiate.scenes.accumulators``
+--------------------------------
+
+.. automodule:: eradiate.scenes.accumulators
+
+.. py:currentmodule:: eradiate.scenes.accumulators
+
+**Interfaces**
+
+.. autosummary::
+   :toctree: generated/autosummary/
+
+   Accumulator
+   VoxelGridAccumulator
+
+**Factories**
+
+* :data:`accumulator_factory`
+
+**Scene elements**
+
+.. autosummary::
+   :toctree: generated/autosummary/
+
+   AbsorbedFluxAccumulator
+   CountAccumulator
+   VoxelFluxAccumulator
 
 .. _module-eradiate.scenes.spectra:
 

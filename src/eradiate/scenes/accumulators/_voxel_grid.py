@@ -6,8 +6,8 @@ import attrs
 
 from ._core import Accumulator
 from ..core import BoundingBox
-from ... import validators
-from ...attrs import define, documented
+from ... import converters, validators
+from ...attrs import AUTO, AutoType, define, documented
 from ...units import symbol
 from ...units import unit_context_kernel as uck
 
@@ -59,10 +59,32 @@ class VoxelGridAccumulator(Accumulator, ABC):
         ),
         doc="Outer boundary of the voxel grid. The :attr:`voxel_resolution` "
         "field divides this bounding box along each axis in a regular grid. "
-        "If unset, the scene's bounding box is used.",
+        "If unset, the scene's bounding box is used, clipped laterally to "
+        ":attr:`periodic_box` if one is used.",
         type=":class:`.BoundingBox` or None",
         init_type=":class:`.BoundingBox`, dict, tuple, or array-like, optional",
         default="None",
+    )
+
+    periodic_box: BoundingBox | AutoType | None = documented(
+        attrs.field(
+            default=AUTO,
+            converter=converters.auto_or(
+                attrs.converters.optional(BoundingBox.convert)
+            ),
+            validator=validators.auto_or(
+                attrs.validators.optional(attrs.validators.instance_of(BoundingBox))
+            ),
+        ),
+        doc="Lateral period of the recorded positions. Positions are folded "
+        "laterally into this box, and the grid must lie inside it laterally "
+        "Its z extent is ignored. If ``None``, positions are recorded as they "
+        "are (world positions). If :data:`.AUTO`, the experiments sets it to "
+        "its own periodic box, and it is ``None`` otherwise. ",
+        type=":class:`.BoundingBox` or None or AUTO",
+        init_type=":class:`.BoundingBox`, dict, tuple, array-like, None or AUTO, "
+        "optional",
+        default="AUTO",
     )
 
     @property
@@ -75,6 +97,10 @@ class VoxelGridAccumulator(Accumulator, ABC):
         if self.bounding_box is not None:
             result["bbox_min"] = self.bounding_box.min.m_as(uck.get("length"))
             result["bbox_max"] = self.bounding_box.max.m_as(uck.get("length"))
+
+        if isinstance(self.periodic_box, BoundingBox):
+            result["pbox_min"] = self.periodic_box.min.m_as(uck.get("length"))
+            result["pbox_max"] = self.periodic_box.max.m_as(uck.get("length"))
 
         return result
 

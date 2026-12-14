@@ -358,9 +358,10 @@ class TestMiRender:
                 "type": "scene",
                 "rectangle": {"type": "rectangle"},
                 "illumination": {
-                    "type": "directionalperiodic",
+                    "type": "directionalpatch",
                     "direction": [0, 0, -1],
-                    **pbox,
+                    "patch_min": [-1, -1, 1],
+                    "patch_max": [1, 1, 1],
                 },
                 "sensor1": {"type": "nullsensor"},
                 "sensor2": {"type": "nullsensor"},

@@ -4,12 +4,14 @@ import pytest
 import xarray as xr
 
 import eradiate
+from eradiate.attrs import AUTO
 from eradiate.experiments import AccumulatorExperiment
 from eradiate.scenes.accumulators import CountAccumulator
 from eradiate.scenes.biosphere import DiscreteCanopy
 from eradiate.units import unit_registry as ureg
 
 BOX = {"min": [-5, -5, -1], "max": [5, 5, 3]}
+VOXEL_DIMS = ["x_index", "y_index", "z_index"]
 
 
 def make_canopy():
@@ -25,7 +27,7 @@ def make_experiment(**kwargs):
     kwargs = {
         "atmosphere": None,
         "periodic_box": BOX,
-        "illumination": {"type": "directionalperiodic"},
+        "illumination": {"type": "directionalpatch"},
         "surface": {"type": "lambertian", "reflectance": 0.3},
         "accumulators": [{"type": "absorbedflux"}],
         "measures": {"type": "null", "spp": 1000},
@@ -135,22 +137,64 @@ def test_accumulator_experiment_atmosphere_width(mode_mono):
         exp.init()
 
 
+def test_accumulator_experiment_defaults(mode_mono):
+    # Without an atmosphere, the patch is the top face of the periodic box
+    exp = make_experiment()
+    np.testing.assert_allclose(exp.illumination.patch.min.m_as("m"), [-5, -5, 3])
+    np.testing.assert_allclose(exp.illumination.patch.max.m_as("m"), [5, 5, 3])
+
+    # With an atmosphere, it is the periodic box laterally, at the top of the
+    # atmosphere
+    exp = make_experiment(
+        atmosphere={"type": "homogeneous"},
+        geometry={"type": "plane_parallel", "toa_altitude": 1.0 * ureg.km},
+    )
+    np.testing.assert_allclose(exp.illumination.patch.min.m_as("m"), [-5, -5, 1000])
+    np.testing.assert_allclose(exp.illumination.patch.max.m_as("m"), [5, 5, 1000])
+
+    # A patch set by the user is kept, for both patch illuminations
+    for type in ["directionalpatch", "isotropicpatch"]:
+        patch = {"min": [-1, -1, 2], "max": [1, 1, 2]}
+        exp = make_experiment(illumination={"type": type, "patch": patch})
+        np.testing.assert_allclose(exp.illumination.patch.max.m_as("m"), [1, 1, 2])
+
+    # Accumulators get the periodic box if theirs is AUTO, on copies
+    accumulator = CountAccumulator()
+    exp = make_experiment(
+        accumulators=[
+            accumulator,
+            {"type": "voxelflux", "periodic_box": None},
+            {
+                "type": "absorbedflux",
+                "periodic_box": {"min": [-1, -1, 0], "max": [1, 1, 1]},
+            },
+        ]
+    )
+    auto, opt_out, user = (x.periodic_box for x in exp.accumulators)
+    assert auto is exp.periodic_box
+    assert opt_out is None
+    np.testing.assert_allclose(user.max.m_as("m"), [1, 1, 1])
+    assert accumulator.periodic_box is AUTO
+    exp.init()
+
+
 @pytest.mark.parametrize(
-    "top, expected",
-    [(0.5, True), (1.0, True), (1.1, False)],
-    ids=["inside", "same_height", "outside"],
+    "z, expected",
+    [(500.0, True), (1000.0, True), (1100.0, False), (None, True)],
+    ids=["inside", "same_height", "outside", "default"],
 )
-def test_accumulator_experiment_emitter_medium(mode_mono, top, expected):
-    # The emitter declares the atmosphere's medium if the top of the periodic
-    # box is within it
+def test_accumulator_experiment_emitter_medium(mode_mono, z, expected):
+    # The emitter declares the atmosphere's medium if the patch's center is
+    # within it, boundary included. The default patch is at its top.
     def get_medium(**kwargs):
+        patch = None if z is None else {"min": [-5, -5, z], "max": [5, 5, z]}
         exp = make_experiment(
             geometry={
                 "type": "plane_parallel",
                 "toa_altitude": 1.0 * ureg.km,
                 "width": 100.0 * ureg.km,
             },
-            periodic_box=([-50, -50, -1] * ureg.m, [50, 50, 1000 * top] * ureg.m),
+            illumination={"type": "directionalpatch", "patch": patch},
             **kwargs,
         )
         exp.init()
@@ -158,18 +202,40 @@ def test_accumulator_experiment_emitter_medium(mode_mono, top, expected):
         return emitter.get_medium()
 
     assert (get_medium(atmosphere={"type": "homogeneous"}) is not None) is expected
-    assert get_medium(atmosphere=None) is None
+    if z is not None:
+        assert get_medium(atmosphere=None) is None
 
 
 def test_accumulator_experiment_no_periodic_box(mode_mono):
-    # The periodic box of the illumination is not overridden if the experiment
-    # defines none
+    # Without a periodic box on the experiment, the patch and the accumulators'
+    # boxes are left as they are
+    patch = {"min": [-5, -5, 3], "max": [5, 5, 3]}
     exp = make_experiment(
-        illumination={"type": "directionalperiodic", "periodic_box": BOX},
+        illumination={"type": "directionalpatch", "patch": patch},
         periodic_box=None,
     )
-    assert np.all(exp.illumination.periodic_box.max.m_as("m") == BOX["max"])
+    np.testing.assert_allclose(exp.illumination.patch.max.m_as("m"), patch["max"])
+    assert exp.accumulators[0].periodic_box is AUTO
     exp.init()
+
+    exp = make_experiment(periodic_box=None)
+    assert exp.illumination.patch is None
+
+
+def test_accumulator_experiment_isotropic(mode_mono_double):
+    # The isotropic patch is a Lambertian emitter: the incident irradiance is
+    # pi times its radiance, and a Lambertian plane of reflectance rho absorbs
+    # 1 - rho of it. All paths hit the plane once with the same weight: the
+    # result is exact.
+    exp = make_experiment(
+        illumination={"type": "isotropicpatch", "radiance": 2.0},
+        accumulators=[{"type": "absorbedflux", "id": "total"}],
+    )
+    ds = eradiate.run(exp)["absorbedflux/total"]
+    irradiance = np.squeeze(ds["irradiance"].values)
+    np.testing.assert_allclose(irradiance, 2.0 * np.pi)
+    absorbed = np.squeeze(ds["absorbed_flux"].sum(VOXEL_DIMS).values)
+    np.testing.assert_allclose(absorbed / (100.0 * irradiance), 0.7, rtol=1e-6)
 
 
 @pytest.mark.parametrize("mode_id", ["mono_double", "ckd_double"])

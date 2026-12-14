@@ -21,6 +21,7 @@ from ..scenes.illumination import (
     AbstractDirectionalIllumination,
     ConstantIllumination,
     Illumination,
+    IsotropicPatchIllumination,
 )
 from ..scenes.spectra import Spectrum
 from ..spectral import BandSRF, SpectralResponseFunction
@@ -504,8 +505,9 @@ def extract_irradiance(
             name="irradiance",
         )
 
-    elif isinstance(illumination, ConstantIllumination):
-        # Collect illumination spectral data
+    elif isinstance(illumination, (ConstantIllumination, IsotropicPatchIllumination)):
+        # Collect illumination spectral data: Lambertian emitters, the
+        # horizontal irradiance is pi times the radiance
         k_radiance_units = uck.get("radiance")
         radiances = eval_illumination_spectrum("radiance", k_radiance_units)
 
@@ -520,7 +522,8 @@ def extract_irradiance(
     else:
         raise TypeError(
             "field 'illumination' must be one of "
-            "(DirectionalIllumination, ConstantIllumination), got a "
+            "(DirectionalIllumination, ConstantIllumination, "
+            "IsotropicPatchIllumination), got a "
             f"{illumination.__class__.__name__}"
         )
 

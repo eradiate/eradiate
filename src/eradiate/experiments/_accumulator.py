@@ -18,14 +18,14 @@ from ._helpers import (
     check_geometry_atmosphere,
     surface_converter,
 )
-from .. import validators
-from ..attrs import define, documented, get_doc
+from ..attrs import AUTO, define, documented, get_doc
 from ..frame import AzimuthConvention
 from ..pipelines.accumulator import build_pipeline
 from ..pipelines.engine import Pipeline
 from ..scenes.accumulators import (
     Accumulator,
     CountAccumulator,
+    VoxelGridAccumulator,
     accumulator_factory,
     normalize_accumulator_ids,
 )
@@ -43,11 +43,12 @@ from ..scenes.geometry import (
     PlaneParallelGeometry,
     SceneGeometry,
 )
-from ..scenes.illumination._directional_periodic import (
-    DirectionalPeriodicIllumination,
-)
-from ..scenes.illumination._isotropic_periodic import (
-    IsotropicPeriodicIllumination,
+from ..scenes.illumination import (
+    AbstractDirectionalIllumination,
+    ConstantIllumination,
+    DirectionalPatchIllumination,
+    IsotropicPatchIllumination,
+    illumination_factory,
 )
 from ..scenes.integrators import (
     PAccumulatorIntegrator,
@@ -66,13 +67,7 @@ logger = logging.getLogger(__name__)
 class AccumulatorExperiment(EarthObservationExperiment):
     """
     Simulate radiation in a scene with an explicit canopy and atmosphere.
-    Accumulates quantities defined by :attr:`accumulators`. This experiment
-    assumes that the surface is plane and accounts for ground unit cell padding.
-
-    Warnings
-    --------
-    * Canopy padding is controlled using the `padding` parameter: do *not* pad
-      the canopy itself manually.
+    Accumulates quantities defined by :attr:`accumulators`.
 
     Notes
     -----
@@ -111,7 +106,7 @@ class AccumulatorExperiment(EarthObservationExperiment):
             validator=attrs.validators.instance_of(PAccumulatorIntegrator),
         ),
         doc="Monte Carlo integration algorithm specification. "
-        "The :class:`.PAccumualtorIntegrator` is the only compatible integrator "
+        "The :class:`.PAccumulatorIntegrator` is the only compatible integrator "
         "with the accumulator experiment. It is a particle (forward) tracing "
         "algorithm that delegates accumulation to the :attr:`accumulators`. "
         "This parameter can be specified as a dictionary which will be "
@@ -119,6 +114,31 @@ class AccumulatorExperiment(EarthObservationExperiment):
         type=":class:`.PAccumulatorIntegrator`",
         init_type=":class:`.PAccumulatorIntegrator` or dict",
         default=":class:`.PAccumulatorIntegrator`",
+    )
+
+    illumination: (
+        AbstractDirectionalIllumination
+        | ConstantIllumination
+        | IsotropicPatchIllumination
+    ) = documented(
+        attrs.field(
+            factory=DirectionalPatchIllumination,
+            converter=illumination_factory.convert,
+            validator=attrs.validators.instance_of(
+                (
+                    AbstractDirectionalIllumination,
+                    ConstantIllumination,
+                    IsotropicPatchIllumination,
+                )
+            ),
+        ),
+        doc=get_doc(EarthObservationExperiment, "illumination", "doc"),
+        type=":class:`.AbstractDirectionalIllumination` or "
+        ":class:`.ConstantIllumination` or :class:`.IsotropicPatchIllumination`",
+        init_type=":class:`.DirectionalIllumination` or "
+        ":class:`.ConstantIllumination` or "
+        ":class:`.IsotropicPatchIllumination` or dict",
+        default=":class:`DirectionalPatchIllumination() <.DirectionalPatchIllumination>`",
     )
 
     accumulators: list[Accumulator] = documented(
@@ -182,19 +202,6 @@ class AccumulatorExperiment(EarthObservationExperiment):
         default="None",
     )
 
-    padding: int = documented(
-        attrs.field(default=0, converter=int, validator=validators.is_positive),
-        doc="Padding level. The scene will be padded with copies to account for "
-        "adjacency effects. This, in practice, has effects similar to "
-        "making the scene periodic."
-        "A value of 0 will yield only the defined scene. A value of 1 "
-        "will add one copy in every direction, yielding a 3×3 patch. A "
-        "value of 2 will yield a 5×5 patch, etc. The optimal padding level "
-        "depends on the scene.",
-        type="int",
-        default="0",
-    )
-
     surface: BasicSurface | CentralPatchSurface | None = documented(
         attrs.field(
             factory=lambda: BasicSurface(bsdf=LambertianBSDF()),
@@ -221,10 +228,12 @@ class AccumulatorExperiment(EarthObservationExperiment):
             default=None,
             converter=attrs.converters.optional(BoundingBox.convert),
         ),
-        doc="Bounding box of the periodic boundary. Rays exiting one face "
-        "of the boundary will enter back from the opposing face. Note that "
-        "rays must originate from inside the periodic box when specified. "
-        "See the family of periodic emitters e.g. :class:`.DirectionalPeriodicIllumination`",
+        doc="One cell of a laterally periodic slab, vertically defined by the "
+        "bounding boxes z min and max. Only surfaces included in the box are "
+        "repeated, atmospheric components are not (use the geometries wrap "
+        "mode). It is passed to the integrator, and to the patch of the "
+        "illumination (laterally at the top of the atmosphere) if unset, and "
+        "to the accumulators whose periodic box is ``Auto``.",
         type=":class:`.BoundingBox` or None",
         init_type=":class:`.BoundingBox`, dict, tuple, or array-like, optional",
         default=None,
@@ -235,6 +244,7 @@ class AccumulatorExperiment(EarthObservationExperiment):
         self._normalize_atmosphere()
         self._normalize_integrator()
         self._normalize_illumination()
+        self._normalize_accumulators()
         normalize_accumulator_ids(self.accumulators)
 
     def _normalize_atmosphere(self) -> None:
@@ -275,16 +285,44 @@ class AccumulatorExperiment(EarthObservationExperiment):
 
     def _normalize_illumination(self) -> None:
         """
-        Ensures that the illumination source is compatible with the atmosphere and geometry.
+        Set the patch of a patch illumination, if left unset using the lateral
+        extent of the periodic box, and the atmosphere's TOA.
         """
-        if self.periodic_box is not None and isinstance(
-            self.illumination,
-            (DirectionalPeriodicIllumination, IsotropicPeriodicIllumination),
+        if (
+            self.periodic_box is not None
+            and isinstance(
+                self.illumination,
+                (DirectionalPatchIllumination, IsotropicPatchIllumination),
+            )
+            and self.illumination.patch is None
         ):
+            units = ucc.get("length")
+            (xmin, ymin, _), (xmax, ymax, zmax) = (
+                self.periodic_box.min.m_as(units),
+                self.periodic_box.max.m_as(units),
+            )
+            z = (
+                self.atmosphere.top_altitude.m_as(units)
+                if self.atmosphere is not None
+                else zmax
+            )
             self.illumination = attrs.evolve(
                 self.illumination,
-                periodic_box=self.periodic_box,
+                patch=BoundingBox([xmin, ymin, z] * units, [xmax, ymax, z] * units),
             )
+
+    def _normalize_accumulators(self) -> None:
+        """
+        Set the periodic box of the accumulators whose box is :data:`.AUTO`. This
+        is done on copies, as for the integrator.
+        """
+        if self.periodic_box is not None:
+            self.accumulators = [
+                attrs.evolve(x, periodic_box=self.periodic_box)
+                if isinstance(x, VoxelGridAccumulator) and x.periodic_box is AUTO
+                else x
+                for x in self.accumulators
+            ]
 
     def _dataset_metadata(self, measure: Measure) -> dict[str, str]:
         result = super()._dataset_metadata(measure)
@@ -442,16 +480,17 @@ class AccumulatorExperiment(EarthObservationExperiment):
         kwargs = {}
 
         # Emitters placed inside the atmosphere must declare its medium
-        if self.atmosphere is not None and isinstance(
-            self.illumination,
-            (DirectionalPeriodicIllumination, IsotropicPeriodicIllumination),
+        if (
+            self.atmosphere is not None
+            and isinstance(
+                self.illumination,
+                (DirectionalPatchIllumination, IsotropicPatchIllumination),
+            )
+            and self.illumination.patch is not None
         ):
-            # Emission starts just below the center of the top face: offset
-            # the point, the atmosphere and the box may be equally tall
-            box = self.illumination.periodic_box
-            origin = 0.5 * (box.min + box.max) + box.extents * [0.0, 0.0, 0.5 - 1e-6]
-
-            if np.all(self.atmosphere.shape.contains(origin)):
+            # The boundary counts as inside
+            patch = self.illumination.patch
+            if np.all(self.atmosphere.shape.contains(0.5 * (patch.min + patch.max))):
                 kwargs[f"{self.illumination.id}.atmosphere_medium_id"] = (
                     self.atmosphere.medium_id
                 )
@@ -491,12 +530,7 @@ class AccumulatorExperiment(EarthObservationExperiment):
         # Pre-process canopy
         if self.canopy is not None:
             canopy_width = max(self.canopy.size[:2])
-
-            if self.padding > 0:  # We must add extra instances if padding is requested
-                canopy_width *= 2.0 * self.padding + 1.0
-                canopy = self.canopy.padded_copy(self.padding)
-            else:
-                canopy = self.canopy
+            canopy = self.canopy
         else:
             canopy = None
             canopy_width = 0.0 * ureg.m
@@ -505,7 +539,7 @@ class AccumulatorExperiment(EarthObservationExperiment):
         if atmosphere is not None and atmosphere_width <= canopy_width:
             raise ValueError(
                 f"atmosphere width ({atmosphere_width}) must be larger than "
-                f"canopy width ({canopy_width}, padding included)"
+                f"canopy width ({canopy_width})"
             )
         surface_width = self._default_surface_width
         if canopy_width > surface_width:

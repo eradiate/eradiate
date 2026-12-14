@@ -16,7 +16,11 @@ import xarray as xr
 import eradiate
 from eradiate.experiments import AtmosphereExperiment
 from eradiate.pipelines import logic
-from eradiate.scenes.illumination import ConstantIllumination, DirectionalIllumination
+from eradiate.scenes.illumination import (
+    ConstantIllumination,
+    DirectionalIllumination,
+    IsotropicPatchIllumination,
+)
 from eradiate.spectral import CKDSpectralGrid, MonoSpectralGrid
 from eradiate.units import unit_registry as ureg
 
@@ -441,6 +445,7 @@ def test_05_apply_spectral_response_irradiance(irradiance, experiment):
     [
         ("directional", ["sza", "saa"], True),
         ("constant", [], False),
+        ("isotropicpatch", [], False),
     ],
 )
 def test_06_extract_irradiance(
@@ -450,6 +455,8 @@ def test_06_extract_irradiance(
         illumination = DirectionalIllumination(zenith=30.0, azimuth=45.0)
     elif illumination_type == "constant":
         illumination = ConstantIllumination()
+    elif illumination_type == "isotropicpatch":
+        illumination = IsotropicPatchIllumination(radiance=2.0)
     else:
         raise ValueError
 
@@ -481,6 +488,10 @@ def test_06_extract_irradiance(
     if eradiate.mode().is_ckd:
         expected_coords |= {"bin_wmin", "bin_wmax"}
     assert set(result["irradiance"].coords) == expected_coords
+
+    # Lambertian emitters: the horizontal irradiance is pi times the radiance
+    if illumination_type == "isotropicpatch":
+        np.testing.assert_allclose(result["irradiance"].values, 2.0 * np.pi)
 
 
 @pytest.mark.parametrize("measure", ["distantflux"])

@@ -11,6 +11,7 @@ Concrete classes
 .. autosummary::
    :toctree: generated/autosummary/
 
+   AccumulatorExperiment
    AtmosphereExperiment
    CanopyExperiment
    CanopyAtmosphereExperiment

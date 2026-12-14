@@ -11,7 +11,7 @@ from ...units import unit_context_kernel as uck
 @define(eq=False, slots=False)
 class PAccumulatorIntegrator(Integrator):
     """
-    A thin interface to the particle accumualtor kernel plugin [``paccumulator``].
+    A thin interface to the particle accumulator kernel plugin [``paccumulator``].
 
     This integrator samples paths using random walks starting from the emitter.
     It supports multiple scattering and accounts for volume interactions.
@@ -46,10 +46,11 @@ class PAccumulatorIntegrator(Integrator):
             default=None,
             converter=attrs.converters.optional(BoundingBox.convert),
         ),
-        doc="Bounding box of the periodic boundary. Rays exiting one face "
-        "of the boundary will enter back from the opposing face. Note that "
-        "rays must originate from inside the periodic box when specified. "
-        "See the family of periodic emitters e.g. :class:`.DirectionalPeriodicIllumination`",
+        doc="Periodic box: one cell of a laterally periodic slab, defined by "
+        "its min and max along the z axis. Inside the slab, rays see the "
+        "surfaces within the box repeated laterally. Above and below it, they "
+        "see the scene as it is. Atmospheric periodicity is not accounted for, "
+        "it must be done directly with its `repeat` parameter.",
         type=":class:`.BoundingBox` or None",
         init_type=":class:`.BoundingBox`, dict, tuple, or array-like, optional",
         default=None,
