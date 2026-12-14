@@ -353,6 +353,35 @@ class EOVolPathIntegrator(MonteCarloIntegrator):
         type="int",
     )
 
+    lpe: dict[str, str] = documented(
+        attrs.field(
+            factory=dict,
+            converter=dict,
+            validator=attrs.validators.deep_mapping(
+                key_validator=attrs.validators.instance_of(str),
+                value_validator=attrs.validators.instance_of(str),
+            ),
+        ),
+        doc="Light path expression AOVs, mapping AOV names to patterns "
+        '(*e.g.* ``{"leaf": "C.*<S,leaf>.*L"}``). Each AOV receives the '
+        "contributions of the paths its pattern matches; tags are declared "
+        "with the experiment's ``tags``. At most 32 patterns. Results get an "
+        "``lpe`` dimension, with the full result under ``total`` followed by "
+        "the AOVs. Not supported with ``stokes=True``.",
+        type="dict[str, str]",
+        init_type="dict[str, str], optional",
+        default="{}",
+    )
+
+    @lpe.validator
+    def _lpe_validator(self, attribute, value):
+        if value and self.stokes:
+            raise ValueError("'lpe' is not supported with 'stokes=True'")
+        # These names clash with the film layers or the result coordinate
+        reserved = {"<root>", "nested", "m2_nested", "total"} & set(value)
+        if reserved:
+            raise ValueError(f"reserved LPE AOV names: {sorted(reserved)}")
+
     def __attrs_post_init__(self):
         if self._use_vroom:
             self.use_vroom = True
@@ -395,6 +424,9 @@ class EOVolPathIntegrator(MonteCarloIntegrator):
         result["nle_first_clone_depth"] = self.nle_first_clone_depth
         result["nle_max_clone_depth"] = self.nle_max_clone_depth
         result["nle_nee_per_clone"] = self.nle_nee_per_clone
+
+        if self.lpe:
+            result["lpe"] = "; ".join(f"{k}: {v}" for k, v in self.lpe.items())
 
         return result
 

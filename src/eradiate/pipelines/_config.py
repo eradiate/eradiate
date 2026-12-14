@@ -76,6 +76,9 @@ def config(
     # Should we calculate the stokes vector?
     result["calculate_stokes"] = integrator.stokes if integrator is not None else False
 
+    # Which light path expression AOVs were rendered?
+    result["lpe_names"] = list(getattr(integrator, "lpe", {}))
+
     if result["calculate_stokes"] and result["var_name"] != "radiance":
         logger.warning("Calculating stokes components on measures other than radiance.")
 

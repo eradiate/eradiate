@@ -191,6 +191,44 @@ def test_atmosphere_experiment_run_basic(
     assert isinstance(eradiate.run(exp, spp=100), xr.Dataset)
 
 
+def test_atmosphere_experiment_run_lpe(
+    modes_all_double, atmosphere_us_standard_mono, atmosphere_us_standard_ckd
+):
+    if eradiate.mode().is_mono:
+        molecular_atmosphere = atmosphere_us_standard_mono
+    else:
+        molecular_atmosphere = atmosphere_us_standard_ckd
+
+    exp = AtmosphereExperiment(
+        atmosphere=molecular_atmosphere,
+        surface={"type": "lambertian"},
+        integrator=EOVolPathIntegrator(
+            moment=True, lpe={"atm": "C.*V.*L", "no_atm": "CS*L"}
+        ),
+        measures={
+            "type": "mdistant",
+            "construct": "hplane",
+            "zeniths": [-60, 0, 60],
+            "azimuth": 0,
+            "srf": DeltaSRF(wavelengths=550.0 * ureg.nm),
+        },
+    )
+    results = eradiate.run(exp, spp=100)
+
+    # Every pipeline output derived from the bitmap carries the LPE AOVs
+    for var in ["radiance", "radiance_var", "brdf", "brf"]:
+        assert list(results[var].lpe.values) == ["total", "atm", "no_atm"]
+    assert "lpe" not in results["irradiance"].dims
+
+    # Paths either scatter in the atmosphere or only hit the surface
+    brf = results["brf"]
+    assert (brf.sel(lpe="atm") > 0).all()
+    assert (brf.sel(lpe="no_atm") > 0).all()
+    np.testing.assert_allclose(
+        brf.sel(lpe="atm") + brf.sel(lpe="no_atm"), brf.sel(lpe="total"), rtol=1e-5
+    )
+
+
 def test_atmosphere_experiment_run_detailed(
     modes_all_double, atmosphere_us_standard_mono, atmosphere_us_standard_ckd
 ):

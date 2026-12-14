@@ -605,6 +605,7 @@ def gather_bitmaps(
     bitmaps: dict,
     viewing_angles: xr.Dataset,
     solar_angles: xr.Dataset,
+    lpe_names: list[str] = (),
 ) -> dict:
     """
     Gather a collection of Mitsuba bitmaps into xarray data arrays.
@@ -655,6 +656,12 @@ def gather_bitmaps(
         A dataset holding the solar angles associated with the processed
         observation data.
 
+    lpe_names : list of str, optional
+        Names of the light path expression AOVs, read from the ``"lpe"``
+        (and ``"lpe_m2"``) entries of each bitmap dictionary. If set, the main
+        variable (and its second moment) gets an ``lpe`` dimension holding the
+        full result under ``"total"``, then the AOVs.
+
     Returns
     -------
     data_vars : dict[str, DataArray]
@@ -686,10 +693,22 @@ def gather_bitmaps(
     def read(bmp, template):
         return np.reshape(np.array(bmp, dtype=template.dtype), template.shape)
 
+    def stack_lpe(template, arrays, key):
+        # Prepend the "lpe" dimension: total first, then the LPE AOVs
+        if not lpe_names:
+            return template, arrays
+        arrays = [
+            np.stack([x, *(read(d[key][n], template) for n in lpe_names)])
+            for x, d in zip(arrays, result_dicts)
+        ]
+        template = template.expand_dims({"lpe": ["total", *lpe_names]})
+        return template, arrays
+
     # Main variable
     if not calculate_stokes:
         template = bitmap_to_dataarray(result_dicts[0]["bitmap"])
         arrays = [read(d["bitmap"], template) for d in result_dicts]
+        template, arrays = stack_lpe(template, arrays, "lpe")
     else:
         components = stokes_coords["stokes"]
         template = xr.concat(
@@ -716,6 +735,7 @@ def gather_bitmaps(
     if gather_variance:
         template = bitmap_to_dataarray(result_dicts[0]["m2"])
         arrays = [read(d["m2"], template) for d in result_dicts]
+        template, arrays = stack_lpe(template, arrays, "lpe_m2")
         if calculate_stokes:
             # The second moment is broadcast along the Stokes dimension
             template = template.expand_dims(stokes_coords)

@@ -222,6 +222,21 @@ def test_eovolpath_vroom_overrides(mode_mono):
     assert integrator.use_vroom and integrator.use_ddis
 
 
+def test_eovolpath_lpe(mode_mono):
+    assert "lpe" not in traverse(EOVolPathIntegrator())[0].data
+
+    integrator = EOVolPathIntegrator(lpe={"all": "C.*L", "leaf": "C<S,leaf>.*L"})
+    mi_wrapper = check_scene_element(integrator, mi.SamplingIntegrator)
+    assert traverse(integrator)[0].data["lpe"] == "all: C.*L; leaf: C<S,leaf>.*L"
+    assert mi_wrapper.obj.aov_names() == ["all.Y", "leaf.Y"]
+
+    for name in ["nested", "m2_nested", "<root>", "total"]:
+        with pytest.raises(ValueError, match="reserved"):
+            EOVolPathIntegrator(lpe={name: "C.*L"})
+    with pytest.raises(ValueError, match="stokes"):
+        EOVolPathIntegrator(stokes=True, lpe={"all": "C.*L"})
+
+
 def test_piecewise_volpath_deprecated(mode_mono):
     integrator = PiecewiseVolPathIntegrator()
     assert integrator.kernel_type == "eovolpath"

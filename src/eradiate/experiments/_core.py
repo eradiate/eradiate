@@ -850,6 +850,15 @@ class EarthObservationExperiment(Experiment, ABC):
         if self.integrator.moment:
             mapping["m2_nested"] = "m2"
 
+        # LPE AOV layers: the moment wrapper prefixes them with "nested."
+        lpe_names = list(getattr(self.integrator, "lpe", {}))
+        prefix = "nested." if self.integrator.moment else ""
+        lpe_mapping = {f"{prefix}{name}": ("lpe", name) for name in lpe_names}
+        if self.integrator.moment:
+            lpe_mapping.update(
+                {f"m2_nested.{name}": ("lpe_m2", name) for name in lpe_names}
+            )
+
         # gather results and info from measures
         for ctx_index, spectral_group_dict in mi_results.items():
             for key, (mi_result, spp_rendered) in spectral_group_dict.items():
@@ -862,13 +871,17 @@ class EarthObservationExperiment(Experiment, ABC):
                     results.setdefault("accumulators", {})[accumulator_id] = mi_result
                 else:
                     splits = mi_result.split()
-                    for split in splits:
-                        if split[0] in mapping:
-                            img = split[1]
-                            # convert any result that has more than one channel
-                            if img.pixel_format() != mi.Bitmap.PixelFormat.Y:
-                                img = convert_to_y_format(img)
-                            results[mapping[split[0]]] = img
+                    for layer, img in splits:
+                        if layer not in mapping and layer not in lpe_mapping:
+                            continue
+                        # convert any result that has more than one channel
+                        if img.pixel_format() != mi.Bitmap.PixelFormat.Y:
+                            img = convert_to_y_format(img)
+                        if layer in lpe_mapping:
+                            group, name = lpe_mapping[layer]
+                            results.setdefault(group, {})[name] = img
+                        else:
+                            results[mapping[layer]] = img
 
     def postprocess(self, measures: int | list[int] | None = None) -> None:
         # Inherit docstring
@@ -917,6 +930,7 @@ class EarthObservationExperiment(Experiment, ABC):
             "var_metadata": config["var_metadata"],
             "calculate_variance": config["calculate_variance"],
             "calculate_stokes": config["calculate_stokes"],
+            "lpe_names": config["lpe_names"],
         }
 
         if config.get("apply_spectral_response", False):

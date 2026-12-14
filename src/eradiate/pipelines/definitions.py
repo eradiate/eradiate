@@ -44,6 +44,8 @@ def build_pipeline(config: dict) -> Pipeline:
             Whether to compute variance.
         ``calculate_stokes`` : bool
             Whether to compute the full Stokes vector.
+        ``lpe_names`` : list of str
+            Names of the light path expression AOVs (supplied as an input).
 
     Returns
     -------
@@ -130,6 +132,7 @@ def build_pipeline(config: dict) -> Pipeline:
         bitmaps,
         solar_angles,
         viewing_angles,
+        lpe_names,
     ):
         return logic.gather_bitmaps(
             mode_id,
@@ -140,6 +143,7 @@ def build_pipeline(config: dict) -> Pipeline:
             bitmaps,
             viewing_angles,
             solar_angles,
+            lpe_names,
         )
 
     pipeline.add_node(
@@ -154,6 +158,7 @@ def build_pipeline(config: dict) -> Pipeline:
             "bitmaps",
             "solar_angles",
             "viewing_angles",
+            "lpe_names",
         ],
         description="Gather raw bitmaps into xarray arrays",
         outputs=gather_outputs,
