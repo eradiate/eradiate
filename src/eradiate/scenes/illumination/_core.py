@@ -32,13 +32,13 @@ illumination_factory.register_lazy_batch(
         ("_constant.ConstantIllumination", "constant", {}),
         ("_directional.DirectionalIllumination", "directional", {}),
         (
-            "_directional_periodic.DirectionalPeriodicIllumination",
-            "directionalperiodic",
+            "_directional_patch.DirectionalPatchIllumination",
+            "directionalpatch",
             {},
         ),
         (
-            "_isotropic_periodic.isotropicPeriodicIllumination",
-            "isotropicperiodic",
+            "_isotropic_patch.IsotropicPatchIllumination",
+            "isotropicpatch",
             {},
         ),
         ("_spot.SpotIllumination", "spot", {}),
