@@ -44,6 +44,7 @@ from ..scenes.illumination import (
 )
 from ..scenes.integrators import Integrator, integrator_factory
 from ..scenes.measure import (
+    DistantFluxMeasure,
     Measure,
     MultiDistantMeasure,
     measure_factory,
@@ -811,6 +812,16 @@ class EarthObservationExperiment(Experiment, ABC):
             if isinstance(measures, (int, str)):
                 measures = [measures]
             measures = [self.measures.resolve(i) for i in measures]
+
+        # The kernel does not apply the sensor ray weight to AOVs, which hold
+        # the LPE results: they would be wrong for flux measures
+        if getattr(self.integrator, "lpe", {}):
+            flux_ids = [m.id for m in measures if isinstance(m, DistantFluxMeasure)]
+            if flux_ids:
+                raise NotImplementedError(
+                    "light path expressions ('lpe') are not supported with flux "
+                    f"measures, got {flux_ids}"
+                )
 
         # Record the allocation policy contexts() is about to resolve: the
         # setting may change before post-processing

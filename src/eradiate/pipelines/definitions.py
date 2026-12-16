@@ -45,7 +45,7 @@ def build_pipeline(config: dict) -> Pipeline:
         ``calculate_stokes`` : bool
             Whether to compute the full Stokes vector.
         ``lpe_names`` : list of str
-            Names of the light path expression AOVs (supplied as an input).
+            Names of LPEs.
 
     Returns
     -------
@@ -61,6 +61,7 @@ def build_pipeline(config: dict) -> Pipeline:
     apply_srf = config["apply_spectral_response"]
     calc_var = config["calculate_variance"]
     calc_stokes = config["calculate_stokes"]
+    has_lpe = bool(config["lpe_names"])
     is_ckd = mode_id in _MODE_IDS_CKD
 
     # ------------------------------------------------------------------
@@ -122,6 +123,10 @@ def build_pipeline(config: dict) -> Pipeline:
     gather_outputs = ["spp", "weights_raw", f"{var_name}_raw"]
     if calc_var:
         gather_outputs.append(f"{var_name}_m2_raw")
+    if has_lpe:
+        gather_outputs.append(f"{var_name}_lpe_raw")
+        if calc_var:
+            gather_outputs.append(f"{var_name}_lpe_m2_raw")
 
     def _gather_bitmaps_func(
         mode_id,
@@ -165,198 +170,23 @@ def build_pipeline(config: dict) -> Pipeline:
     )
 
     # ------------------------------------------------------------------
-    # moment2_to_variance → <var>_var_raw (optional)
+    # irradiance_srf  (CKD + apply_srf + distant)
     # ------------------------------------------------------------------
-    if calc_var:
-        _vn = var_name  # capture for closure
-
-        def _m2_to_var(**kwargs):
-            return logic.moment2_to_variance(
-                kwargs[f"{_vn}_raw"],
-                kwargs[f"{_vn}_m2_raw"],
-                kwargs["spp"],
-                kwargs["calculate_stokes"],
-            )
-
+    if is_ckd and apply_srf and measure_distant:
         pipeline.add_node(
-            f"{var_name}_var_raw",
-            func=_m2_to_var,
-            dependencies=[
-                f"{var_name}_raw",
-                f"{var_name}_m2_raw",
-                "spp",
-                "calculate_stokes",
-            ],
-            description="Compute variance from 2nd moment",
-        )
-
-    # ------------------------------------------------------------------
-    # aggregate_ckd_quad → <var>  (always — no-op in mono)
-    # ------------------------------------------------------------------
-    _vn = var_name  # capture for closure
-
-    def _aggregate_main(**kwargs):
-        return logic.aggregate_ckd_quad(
-            kwargs["mode_id"],
-            kwargs[f"{_vn}_raw"],
-            kwargs["spectral_grid"],
-            kwargs["ckd_quads"],
-            False,
-        )
-
-    pipeline.add_node(
-        var_name,
-        func=_aggregate_main,
-        dependencies=["mode_id", f"{var_name}_raw", "spectral_grid", "ckd_quads"],
-        description=f"Aggregate CKD quadrature → {var_name}",
-        metadata=_FINAL_DATA,
-    )
-
-    if calc_var:
-
-        def _aggregate_var(**kwargs):
-            return logic.aggregate_ckd_quad(
-                kwargs["mode_id"],
-                kwargs[f"{_vn}_var_raw"],
-                kwargs["spectral_grid"],
-                kwargs["ckd_quads"],
-                True,
-            )
-
-        pipeline.add_node(
-            f"{var_name}_var",
-            func=_aggregate_var,
-            dependencies=[
-                "mode_id",
-                f"{var_name}_var_raw",
-                "spectral_grid",
-                "ckd_quads",
-            ],
-            description=f"Aggregate CKD quadrature → {var_name}_var",
+            "irradiance_srf",
+            func=lambda irradiance, srf: logic.apply_spectral_response(irradiance, srf),
+            dependencies=["irradiance", "srf"],
+            description="Apply SRF → irradiance_srf",
             metadata=_FINAL_DATA,
         )
 
     # ------------------------------------------------------------------
-    # radiosity  (sector_radiosity only)
-    # Must be added before radiosity_srf which depends on it.
+    # Nodes derived from the main variable, then from its LPE counterpart
     # ------------------------------------------------------------------
-    if var_name == "sector_radiosity":
-        pipeline.add_node(
-            "radiosity",
-            func=lambda sector_radiosity: logic.radiosity(sector_radiosity),
-            dependencies=["sector_radiosity"],
-            description="Aggregate sector radiosity",
-            metadata=_FINAL_DATA,
-        )
-
-    # ------------------------------------------------------------------
-    # SRF nodes  (CKD + apply_srf only)
-    # ------------------------------------------------------------------
-    if is_ckd and apply_srf:
-
-        def _make_srf_node(src_name, is_variance=False):
-            def _srf_func(**kwargs):
-                return logic.apply_spectral_response(
-                    kwargs[src_name], kwargs["srf"], is_variance
-                )
-
-            return _srf_func
-
-        pipeline.add_node(
-            f"{var_name}_srf",
-            func=_make_srf_node(var_name),
-            dependencies=[var_name, "srf"],
-            description=f"Apply SRF → {var_name}_srf",
-            metadata=_FINAL_DATA,
-        )
-
-        if calc_var:
-            pipeline.add_node(
-                f"{var_name}_srf_var",
-                func=_make_srf_node(f"{var_name}_var", is_variance=True),
-                dependencies=[f"{var_name}_var", "srf"],
-                description=f"Apply SRF → {var_name}_srf_var",
-                metadata=_FINAL_DATA,
-            )
-
-        if var_name == "sector_radiosity":
-            pipeline.add_node(
-                "radiosity_srf",
-                func=_make_srf_node("radiosity"),
-                dependencies=["radiosity", "srf"],
-                description="Apply SRF → radiosity_srf",
-                metadata=_FINAL_DATA,
-            )
-
-        if measure_distant:
-            pipeline.add_node(
-                "irradiance_srf",
-                func=_make_srf_node("irradiance"),
-                dependencies=["irradiance", "srf"],
-                description="Apply SRF → irradiance_srf",
-                metadata=_FINAL_DATA,
-            )
-
-    # ------------------------------------------------------------------
-    # albedo  (sector_radiosity + distant)
-    # ------------------------------------------------------------------
-    if var_name == "sector_radiosity" and measure_distant:
-        pipeline.add_node(
-            "albedo",
-            func=lambda radiosity, irradiance: logic.compute_albedo(
-                radiosity, irradiance
-            ),
-            dependencies=["radiosity", "irradiance"],
-            description="Compute surface albedo",
-            metadata=_FINAL_DATA,
-        )
-
-        if is_ckd and apply_srf:
-            pipeline.add_node(
-                "albedo_srf",
-                func=lambda radiosity_srf, irradiance_srf: logic.compute_albedo(
-                    radiosity_srf, irradiance_srf
-                ),
-                dependencies=["radiosity_srf", "irradiance_srf"],
-                description="Compute surface albedo (SRF-weighted)",
-                metadata=_FINAL_DATA,
-            )
-
-    # ------------------------------------------------------------------
-    # bidirectional_reflectance → brdf + brf  (radiance + distant)
-    # ------------------------------------------------------------------
-    if var_name == "radiance" and measure_distant:
-        pipeline.add_node(
-            "_brdf_brf",
-            func=lambda radiance, irradiance, calculate_stokes: (
-                logic.compute_bidirectional_reflectance(
-                    radiance, irradiance, calculate_stokes
-                )
-            ),
-            dependencies=["radiance", "irradiance", "calculate_stokes"],
-            description="Compute BRDF and BRF",
-            outputs=["brdf", "brf"],
-        )
-        pipeline.get_node("brdf").metadata.update(_FINAL_DATA)
-        pipeline.get_node("brf").metadata.update(_FINAL_DATA)
-
-        if is_ckd and apply_srf:
-
-            def _brdf_brf_srf(radiance_srf, irradiance_srf, calculate_stokes):
-                result = logic.compute_bidirectional_reflectance(
-                    radiance_srf, irradiance_srf, calculate_stokes
-                )
-                return {"brdf_srf": result["brdf"], "brf_srf": result["brf"]}
-
-            pipeline.add_node(
-                "_brdf_brf_srf",
-                func=_brdf_brf_srf,
-                dependencies=["radiance_srf", "irradiance_srf", "calculate_stokes"],
-                description="Compute BRDF and BRF (SRF-weighted)",
-                outputs=["brdf_srf", "brf_srf"],
-            )
-            pipeline.get_node("brdf_srf").metadata.update(_FINAL_DATA)
-            pipeline.get_node("brf_srf").metadata.update(_FINAL_DATA)
+    _add_variable_nodes(pipeline, config)
+    if has_lpe:
+        _add_variable_nodes(pipeline, config, suffix="_lpe")
 
     # ------------------------------------------------------------------
     # dlp  (Stokes only)
@@ -382,3 +212,206 @@ def build_pipeline(config: dict) -> Pipeline:
             )
 
     return pipeline
+
+
+def _add_variable_nodes(pipeline: Pipeline, config: dict, suffix: str = "") -> None:
+    """
+    Add the nodes that post-process a raw variable: variance, CKD quadrature,
+    SRF weighting and derived quantities.
+
+    Parameters
+    ----------
+    pipeline : .Pipeline
+        Pipeline to which nodes are added. The ``<var><suffix>_raw`` node must
+        exist.
+
+    config : dict
+        Pipeline configuration dictionary (see :func:`build_pipeline`).
+
+    suffix : str, optional
+        Suffix appended to the name of all processed variables: empty for the
+        main variable, ``"_lpe"`` for light path expressions.
+    """
+    measure_distant = config["measure_distant"]
+    var_name = config["var_name"]
+    apply_srf = config["apply_spectral_response"]
+    calc_var = config["calculate_variance"]
+    # LPEs only hold the intensity
+    calc_stokes = config["calculate_stokes"] and not suffix
+    is_ckd = config["mode_id"] in _MODE_IDS_CKD
+    name = f"{var_name}{suffix}"
+
+    # ------------------------------------------------------------------
+    # moment2_to_variance → <name>_var_raw (optional)
+    # ------------------------------------------------------------------
+    if calc_var:
+
+        def _m2_to_var(**kwargs):
+            return logic.moment2_to_variance(
+                kwargs[f"{name}_raw"],
+                kwargs[f"{name}_m2_raw"],
+                kwargs["spp"],
+                calc_stokes,
+            )
+
+        pipeline.add_node(
+            f"{name}_var_raw",
+            func=_m2_to_var,
+            dependencies=[
+                f"{name}_raw",
+                f"{name}_m2_raw",
+                "spp",
+            ],
+            description="Compute variance from 2nd moment",
+        )
+
+    # ------------------------------------------------------------------
+    # aggregate_ckd_quad → <name>  (always — no-op in mono)
+    # ------------------------------------------------------------------
+
+    def _aggregate_main(**kwargs):
+        return logic.aggregate_ckd_quad(
+            kwargs["mode_id"],
+            kwargs[f"{name}_raw"],
+            kwargs["spectral_grid"],
+            kwargs["ckd_quads"],
+            False,
+        )
+
+    pipeline.add_node(
+        name,
+        func=_aggregate_main,
+        dependencies=["mode_id", f"{name}_raw", "spectral_grid", "ckd_quads"],
+        description=f"Aggregate CKD quadrature → {name}",
+        metadata=_FINAL_DATA,
+    )
+
+    if calc_var:
+
+        def _aggregate_var(**kwargs):
+            return logic.aggregate_ckd_quad(
+                kwargs["mode_id"],
+                kwargs[f"{name}_var_raw"],
+                kwargs["spectral_grid"],
+                kwargs["ckd_quads"],
+                True,
+            )
+
+        pipeline.add_node(
+            f"{name}_var",
+            func=_aggregate_var,
+            dependencies=[
+                "mode_id",
+                f"{name}_var_raw",
+                "spectral_grid",
+                "ckd_quads",
+            ],
+            description=f"Aggregate CKD quadrature → {name}_var",
+            metadata=_FINAL_DATA,
+        )
+
+    # ------------------------------------------------------------------
+    # radiosity  (sector_radiosity only)
+    # Must be added before radiosity_srf which depends on it.
+    # ------------------------------------------------------------------
+    if var_name == "sector_radiosity":
+        pipeline.add_node(
+            f"radiosity{suffix}",
+            func=lambda **kwargs: logic.radiosity(kwargs[name]),
+            dependencies=[name],
+            description="Aggregate sector radiosity",
+            metadata=_FINAL_DATA,
+        )
+
+    # ------------------------------------------------------------------
+    # SRF nodes  (CKD + apply_srf only)
+    # ------------------------------------------------------------------
+    if is_ckd and apply_srf:
+
+        def _make_srf_node(src_name, is_variance=False):
+            def _srf_func(**kwargs):
+                return logic.apply_spectral_response(
+                    kwargs[src_name], kwargs["srf"], is_variance
+                )
+
+            return _srf_func
+
+        pipeline.add_node(
+            f"{name}_srf",
+            func=_make_srf_node(name),
+            dependencies=[name, "srf"],
+            description=f"Apply SRF → {name}_srf",
+            metadata=_FINAL_DATA,
+        )
+
+        if calc_var:
+            pipeline.add_node(
+                f"{name}_srf_var",
+                func=_make_srf_node(f"{name}_var", is_variance=True),
+                dependencies=[f"{name}_var", "srf"],
+                description=f"Apply SRF → {name}_srf_var",
+                metadata=_FINAL_DATA,
+            )
+
+        if var_name == "sector_radiosity":
+            pipeline.add_node(
+                f"radiosity{suffix}_srf",
+                func=_make_srf_node(f"radiosity{suffix}"),
+                dependencies=[f"radiosity{suffix}", "srf"],
+                description=f"Apply SRF → radiosity{suffix}_srf",
+                metadata=_FINAL_DATA,
+            )
+
+    # ------------------------------------------------------------------
+    # albedo  (sector_radiosity + distant)
+    # ------------------------------------------------------------------
+    if var_name == "sector_radiosity" and measure_distant:
+        pipeline.add_node(
+            f"albedo{suffix}",
+            func=lambda **kwargs: logic.compute_albedo(
+                kwargs[f"radiosity{suffix}"], kwargs["irradiance"]
+            ),
+            dependencies=[f"radiosity{suffix}", "irradiance"],
+            description="Compute surface albedo",
+            metadata=_FINAL_DATA,
+        )
+
+        if is_ckd and apply_srf:
+            pipeline.add_node(
+                f"albedo{suffix}_srf",
+                func=lambda **kwargs: logic.compute_albedo(
+                    kwargs[f"radiosity{suffix}_srf"], kwargs["irradiance_srf"]
+                ),
+                dependencies=[f"radiosity{suffix}_srf", "irradiance_srf"],
+                description="Compute surface albedo (SRF-weighted)",
+                metadata=_FINAL_DATA,
+            )
+
+    # ------------------------------------------------------------------
+    # bidirectional_reflectance → brdf + brf  (radiance + distant)
+    # ------------------------------------------------------------------
+    if var_name == "radiance" and measure_distant:
+        pipeline.add_node(
+            f"_brdf_brf{suffix}",
+            func=lambda **kwargs: logic.compute_bidirectional_reflectance(
+                kwargs[name], kwargs["irradiance"], calc_stokes
+            ),
+            dependencies=[name, "irradiance"],
+            description="Compute BRDF and BRF",
+            outputs={f"brdf{suffix}": "brdf", f"brf{suffix}": "brf"},
+        )
+        pipeline.get_node(f"brdf{suffix}").metadata.update(_FINAL_DATA)
+        pipeline.get_node(f"brf{suffix}").metadata.update(_FINAL_DATA)
+
+        if is_ckd and apply_srf:
+            pipeline.add_node(
+                f"_brdf_brf{suffix}_srf",
+                func=lambda **kwargs: logic.compute_bidirectional_reflectance(
+                    kwargs[f"{name}_srf"], kwargs["irradiance_srf"], calc_stokes
+                ),
+                dependencies=[f"{name}_srf", "irradiance_srf"],
+                description="Compute BRDF and BRF (SRF-weighted)",
+                outputs={f"brdf{suffix}_srf": "brdf", f"brf{suffix}_srf": "brf"},
+            )
+            pipeline.get_node(f"brdf{suffix}_srf").metadata.update(_FINAL_DATA)
+            pipeline.get_node(f"brf{suffix}_srf").metadata.update(_FINAL_DATA)

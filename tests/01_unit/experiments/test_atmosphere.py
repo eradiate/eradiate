@@ -191,42 +191,89 @@ def test_atmosphere_experiment_run_basic(
     assert isinstance(eradiate.run(exp, spp=100), xr.Dataset)
 
 
+@pytest.mark.parametrize("moment", [False, True])
+@pytest.mark.parametrize("stokes", [False, True])
 def test_atmosphere_experiment_run_lpe(
-    modes_all_double, atmosphere_us_standard_mono, atmosphere_us_standard_ckd
+    modes_all_double,
+    atmosphere_us_standard_mono,
+    atmosphere_us_standard_ckd,
+    stokes,
+    moment,
 ):
+    if stokes and not eradiate.mode().is_polarized:
+        pytest.skip("Stokes output requires a polarized mode")
+
     if eradiate.mode().is_mono:
-        molecular_atmosphere = atmosphere_us_standard_mono
+        atmosphere = atmosphere_us_standard_mono
+        srf = DeltaSRF(wavelengths=550.0 * ureg.nm)
     else:
-        molecular_atmosphere = atmosphere_us_standard_ckd
+        atmosphere = atmosphere_us_standard_ckd
+        srf = "sentinel_2a-msi-3"
 
     exp = AtmosphereExperiment(
-        atmosphere=molecular_atmosphere,
+        atmosphere=atmosphere,
         surface={"type": "lambertian"},
         integrator=EOVolPathIntegrator(
-            moment=True, lpe={"atm": "C.*V.*L", "no_atm": "CS*L"}
+            moment=moment, stokes=stokes, lpe={"atm": "C.*V.*L", "no_atm": "CS*L"}
         ),
         measures={
             "type": "mdistant",
             "construct": "hplane",
             "zeniths": [-60, 0, 60],
             "azimuth": 0,
-            "srf": DeltaSRF(wavelengths=550.0 * ureg.nm),
+            "srf": srf,
         },
     )
-    results = eradiate.run(exp, spp=100)
+    results = eradiate.run(exp, spp=1000)
 
-    # Every pipeline output derived from the bitmap carries the LPE AOVs
-    for var in ["radiance", "radiance_var", "brdf", "brf"]:
-        assert list(results[var].lpe.values) == ["total", "atm", "no_atm"]
-    assert "lpe" not in results["irradiance"].dims
+    # (full result, LPE result) variable names
+    srf_suffixes = ["", "_srf"] if eradiate.mode().is_ckd else [""]
+    names = [
+        (f"{v}{s}", f"{v}_lpe{s}")
+        for v in ["radiance", "brdf", "brf"]
+        for s in srf_suffixes
+    ]
+    names_var = [(f"radiance{s}_var", f"radiance_lpe{s}_var") for s in srf_suffixes]
+    if not moment:
+        assert not any(name in results for pair in names_var for name in pair)
+        names_var = []
+
+    # LPEs have their own variables and leave the others unchanged
+    assert {v for v in results.data_vars if "lpe" in results[v].dims} == {
+        lpe for _, lpe in names + names_var
+    }
+
+    for full, lpe in names + names_var:
+        assert list(results[lpe].lpe.values) == ["atm", "no_atm"]
+        assert set(results[lpe].dims) == {*results[full].dims, "lpe"} - {"stokes"}
+        assert np.isfinite(results[lpe]).all()
+        assert (results[lpe] >= 0).all()
 
     # Paths either scatter in the atmosphere or only hit the surface
-    brf = results["brf"]
-    assert (brf.sel(lpe="atm") > 0).all()
-    assert (brf.sel(lpe="no_atm") > 0).all()
-    np.testing.assert_allclose(
-        brf.sel(lpe="atm") + brf.sel(lpe="no_atm"), brf.sel(lpe="total"), rtol=1e-5
+    for full, lpe in names:
+        expected = results[full]
+        if "stokes" in expected.dims:
+            expected = expected.sel(stokes="I")
+        actual = results[lpe].sum("lpe")
+        np.testing.assert_allclose(
+            actual.transpose(*expected.dims), expected, rtol=1e-5
+        )
+
+
+def test_atmosphere_experiment_lpe_flux(mode_mono):
+    exp = AtmosphereExperiment(
+        atmosphere=None,
+        integrator=EOVolPathIntegrator(lpe={"all": "C.*L"}),
+        measures=[
+            {"type": "distant_flux", "id": "flux"},
+            {"type": "mdistant", "id": "radiance"},
+        ],
     )
+    with pytest.raises(NotImplementedError, match="flux"):
+        exp.process(spp=1)
+
+    # Other measures of the same experiment can still be processed
+    exp.process(measures="radiance", spp=1)
 
 
 def test_atmosphere_experiment_run_detailed(

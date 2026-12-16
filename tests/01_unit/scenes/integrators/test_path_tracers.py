@@ -230,11 +230,9 @@ def test_eovolpath_lpe(mode_mono):
     assert traverse(integrator)[0].data["lpe"] == "all: C.*L; leaf: C<S,leaf>.*L"
     assert mi_wrapper.obj.aov_names() == ["all.Y", "leaf.Y"]
 
-    for name in ["nested", "m2_nested", "<root>", "total"]:
+    for name in ["nested", "m2_nested", "<root>", "S0"]:
         with pytest.raises(ValueError, match="reserved"):
             EOVolPathIntegrator(lpe={name: "C.*L"})
-    with pytest.raises(ValueError, match="stokes"):
-        EOVolPathIntegrator(stokes=True, lpe={"all": "C.*L"})
 
 
 def test_piecewise_volpath_deprecated(mode_mono):

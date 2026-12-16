@@ -362,12 +362,14 @@ class EOVolPathIntegrator(MonteCarloIntegrator):
                 value_validator=attrs.validators.instance_of(str),
             ),
         ),
-        doc="Light path expression AOVs, mapping AOV names to patterns "
-        '(*e.g.* ``{"leaf": "C.*<S,leaf>.*L"}``). Each AOV receives the '
-        "contributions of the paths its pattern matches; tags are declared "
-        "with the experiment's ``tags``. At most 32 patterns. Results get an "
-        "``lpe`` dimension, with the full result under ``total`` followed by "
-        "the AOVs. Not supported with ``stokes=True``.",
+        doc="Light Path Expressions (LPE), mapping LPE names to patterns "
+        '(*e.g.* ``{"leaf": "C.*<S,leaf>.*L"}``). Each LPE receives the '
+        "contributions of the paths its pattern matches. Tags are declared "
+        "with the experiment's ``tags``. Takes at most 32 patterns. LPEs are "
+        "stored in separate result variables with an ``_lpe`` suffix (e.g. "
+        "``radiance_lpe``), indexed by an ``lpe`` dimension. With "
+        "``stokes=True``, they only hold the intensity (I). Not supported with "
+        "flux measures.",
         type="dict[str, str]",
         init_type="dict[str, str], optional",
         default="{}",
@@ -375,10 +377,9 @@ class EOVolPathIntegrator(MonteCarloIntegrator):
 
     @lpe.validator
     def _lpe_validator(self, attribute, value):
-        if value and self.stokes:
-            raise ValueError("'lpe' is not supported with 'stokes=True'")
-        # These names clash with the film layers or the result coordinate
-        reserved = {"<root>", "nested", "m2_nested", "total"} & set(value)
+        # These names clash with the film layers
+        reserved = {"<root>", "nested", "m2_nested", "S0", "S1", "S2", "S3"}
+        reserved &= set(value)
         if reserved:
             raise ValueError(f"reserved LPE AOV names: {sorted(reserved)}")
 

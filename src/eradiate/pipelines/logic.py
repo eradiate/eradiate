@@ -657,10 +657,8 @@ def gather_bitmaps(
         observation data.
 
     lpe_names : list of str, optional
-        Names of the light path expression AOVs, read from the ``"lpe"``
-        (and ``"lpe_m2"``) entries of each bitmap dictionary. If set, the main
-        variable (and its second moment) gets an ``lpe`` dimension holding the
-        full result under ``"total"``, then the AOVs.
+        Names of the LPE bitmaps ("lpe" and "lpe_m2" entries). If set, output
+        includes ``<var_name>_lpe_raw`` (and corresponding m2).
 
     Returns
     -------
@@ -693,22 +691,19 @@ def gather_bitmaps(
     def read(bmp, template):
         return np.reshape(np.array(bmp, dtype=template.dtype), template.shape)
 
-    def stack_lpe(template, arrays, key):
-        # Prepend the "lpe" dimension: total first, then the LPE AOVs
-        if not lpe_names:
-            return template, arrays
+    def stack_lpe(key):
+        template = bitmap_to_dataarray(result_dicts[0][key][lpe_names[0]])
         arrays = [
-            np.stack([x, *(read(d[key][n], template) for n in lpe_names)])
-            for x, d in zip(arrays, result_dicts)
+            np.stack([read(d[key][name], template) for name in lpe_names])
+            for d in result_dicts
         ]
-        template = template.expand_dims({"lpe": ["total", *lpe_names]})
-        return template, arrays
+        template = template.expand_dims({"lpe": lpe_names})
+        return _stack_spectral(spectral_keys, arrays, spectral_dims, template)
 
     # Main variable
     if not calculate_stokes:
         template = bitmap_to_dataarray(result_dicts[0]["bitmap"])
         arrays = [read(d["bitmap"], template) for d in result_dicts]
-        template, arrays = stack_lpe(template, arrays, "lpe")
     else:
         components = stokes_coords["stokes"]
         template = xr.concat(
@@ -735,7 +730,6 @@ def gather_bitmaps(
     if gather_variance:
         template = bitmap_to_dataarray(result_dicts[0]["m2"])
         arrays = [read(d["m2"], template) for d in result_dicts]
-        template, arrays = stack_lpe(template, arrays, "lpe_m2")
         if calculate_stokes:
             # The second moment is broadcast along the Stokes dimension
             template = template.expand_dims(stokes_coords)
@@ -747,6 +741,14 @@ def gather_bitmaps(
     keys = [f"{var_name}_raw"]
     if gather_variance:
         keys.append(f"{var_name}_m2_raw")
+
+    # Light path expressions
+    if lpe_names:
+        result[f"{var_name}_lpe_raw"] = stack_lpe("lpe")
+        keys.append(f"{var_name}_lpe_raw")
+        if gather_variance:
+            result[f"{var_name}_lpe_m2_raw"] = stack_lpe("lpe_m2")
+            keys.append(f"{var_name}_lpe_m2_raw")
 
     for key in keys:
         # Add viewing angle coordinates to main data array
@@ -778,6 +780,8 @@ def gather_bitmaps(
 
     # Apply metadata to data variables
     result[f"{var_name}_raw"].attrs.update(var_metadata)
+    if lpe_names:
+        result[f"{var_name}_lpe_raw"].attrs.update(var_metadata)
 
     return result
 
