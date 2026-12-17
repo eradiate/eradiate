@@ -50,10 +50,10 @@ def make_spherical_geometry():
 
 
 def make_particle_phase(
-    r_eff_volume=None, v_eff_volume=None, geometry=None, n_phamat=4, **kwargs
+    volume_1=None, volume_2=None, geometry=None, n_phamat=4, **kwargs
 ):
-    """Build a minimal 2-reff by 1-veff :class:`.GriddedParticlePhaseFunction`."""
-    # n_x_cells != n_z_cells on purpose: r_eff_volume/v_eff_volume must be
+    """Build a minimal :class:`.GriddedParticlePhaseFunction` on a 2 x 1 grid."""
+    # n_x_cells != n_z_cells on purpose: volume_1/volume_2 must be
     # shaped (n_x_cells, n_y_cells, n_z_cells), matching GridCoords.shape.
     # With n_x_cells == n_z_cells (as a 1x1xN grid would give), a wrongly
     # transposed array is still broadcast-compatible and the mismatch goes
@@ -67,10 +67,10 @@ def make_particle_phase(
         )
         geometry = PlaneParallelGeometry(grid=grid, toa_altitude=grid.levels[-1])
     shape = geometry.grid.shape
-    if r_eff_volume is None:
-        r_eff_volume = ureg.Quantity(np.full(shape, 10.0), "micron")
-    if v_eff_volume is None:
-        v_eff_volume = ureg.Quantity(np.full(shape, 0.1), "dimensionless")
+    if volume_1 is None:
+        volume_1 = ureg.Quantity(np.full(shape, 10.0), "micron")
+    if volume_2 is None:
+        volume_2 = ureg.Quantity(np.full(shape, 0.1), "dimensionless")
     phase_data_dict = make_phase_data(n_phamat)
 
     kwargs.setdefault("grid_1", ureg.Quantity(np.array([10.0, 20.0]), "micron"))
@@ -78,8 +78,8 @@ def make_particle_phase(
 
     return GriddedParticlePhaseFunction(
         geometry=geometry,
-        volume_1=r_eff_volume,
-        volume_2=v_eff_volume,
+        volume_1=volume_1,
+        volume_2=volume_2,
         phase_data=lambda si: phase_data_dict,
         **kwargs,
     )
@@ -96,7 +96,7 @@ class TestGriddedParticlePhaseFunction:
         The kernel template/params expose the expected type, fields and grids.
         In spherical shell geometry, the out-of-shell fill value must not
         push the state volumes' range outside the grids (default fill is 0,
-        outside the [10, 20] r_eff grid).
+        outside the [10, 20] grid).
         """
         phase = make_particle_phase(geometry=make_geometry())
         check_scene_element(phase, mi.PhaseFunction)
@@ -104,9 +104,9 @@ class TestGriddedParticlePhaseFunction:
         template, params = traverse(phase)
         assert template["type"] == "particlephase"
         np.testing.assert_allclose(
-            np.array(template["r_eff_grid"]).ravel(), [10.0, 20.0]
+            np.array(template["var1_grid"]).ravel(), [10.0, 20.0]
         )
-        np.testing.assert_allclose(np.array(template["v_eff_grid"]).ravel(), [0.1])
+        np.testing.assert_allclose(np.array(template["var2_grid"]).ravel(), [0.1])
 
         assert set(params.keys()) == {
             "nodes",
@@ -126,7 +126,7 @@ class TestGriddedParticlePhaseFunction:
         ids=["spherical", "nonspherical"],
     )
     def test_build_phase_parameters(self, mode_mono, n_phamat, expected_mueller_row0):
-        """Ragged (reff, veff) phase data is correctly compacted and expanded to Mueller form."""
+        """Ragged phase data is correctly compacted and expanded to Mueller form."""
         phase = make_particle_phase(n_phamat=n_phamat)
         ctx = KernelContext(si=MonoSpectralIndex(w=ureg.Quantity(1.0, "micron")))
 
@@ -140,8 +140,8 @@ class TestGriddedParticlePhaseFunction:
             np.array(built["sigma_s_weight"]).ravel(), [1.0, 1.8]
         )
 
-        # r_eff entry 0 spans 3 angles, entry 1 spans 2 angles with values
-        # offset by 100
+        # The first grid point spans 3 angles, the second one 2 angles with
+        # values offset by 100
         expected_mueller_row1 = [100.0 + x for x in expected_mueller_row0]
         expected_mueller = np.array(
             [expected_mueller_row0] * 3 + [expected_mueller_row1] * 2
@@ -150,8 +150,8 @@ class TestGriddedParticlePhaseFunction:
             np.array(built["phase_mueller"]).ravel(), expected_mueller.flatten()
         )
 
-    def test_r_eff_volume_wrong_axis_order_raises(self, mode_mono):
-        """r_eff_volume/v_eff_volume must be (n_x_cells, n_y_cells, n_z_cells);
+    def test_volume_wrong_axis_order_raises(self, mode_mono):
+        """volume_1/volume_2 must be (n_x_cells, n_y_cells, n_z_cells);
         a (n_z_cells, n_y_cells, n_x_cells) array must be rejected, not silently
         broadcast."""
         grid = CartesianGrid(
@@ -162,7 +162,7 @@ class TestGriddedParticlePhaseFunction:
         wrong_order = ureg.Quantity(
             np.full((grid.n_z_cells, grid.n_y_cells, grid.n_x_cells), 10.0), "micron"
         )
-        phase = make_particle_phase(r_eff_volume=wrong_order)
+        phase = make_particle_phase(volume_1=wrong_order)
 
         with pytest.raises(ValueError, match="Invalid grid shape"):
             check_scene_element(phase, mi.PhaseFunction)
@@ -174,8 +174,8 @@ class TestGriddedParticlePhaseFunction:
             (np.array([20.0, 10.0]), "strictly increasing"),
         ],
     )
-    def test_r_eff_grid_validation(self, grid, match):
-        """r_eff_grid must be a strictly increasing 1-D array."""
+    def test_grid_1_validation(self, grid, match):
+        """grid_1 must be a strictly increasing 1-D array."""
         with pytest.raises(ValueError, match=match):
             make_particle_phase(grid_1=grid)
 
@@ -185,19 +185,19 @@ class TestGriddedParticlePhaseFunction:
             (np.array([20.0, 10.0]), "strictly increasing"),
         ],
     )
-    def test_v_eff_grid_validation(self, grid, match):
-        """v_eff_grid must be a strictly increasing 1-D array."""
+    def test_grid_2_validation(self, grid, match):
+        """grid_2 must be a strictly increasing 1-D array."""
         with pytest.raises(ValueError, match=match):
             make_particle_phase(grid_2=grid)
 
-    def test_r_eff_grid_irregular_accepted(self):
-        """r_eff_grid may be strictly increasing without being regularly spaced."""
+    def test_grid_1_irregular_accepted(self):
+        """grid_1 may be strictly increasing without being regularly spaced."""
         make_particle_phase(
             grid_1=ureg.Quantity(np.array([10.0, 15.0, 30.0]), "micron")
         )
 
-    def test_v_eff_grid_irregular_accepted(self):
-        """v_eff_grid may be strictly increasing without being regularly spaced."""
+    def test_grid_2_irregular_accepted(self):
+        """grid_2 may be strictly increasing without being regularly spaced."""
         make_particle_phase(
             grid_2=ureg.Quantity(np.array([0.1, 0.15, 0.3]), "dimensionless")
         )

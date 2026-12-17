@@ -35,13 +35,10 @@ class GriddedParticlePhaseFunction(PhaseFunction):
     Phase function for spatially heterogeneous particle components, looked
     up per voxel from one or two state variables.
 
-    Wraps the ``particlephase`` kernel plugin, which performs bilinear
-    interpolation of the phase matrix over two state variables. The plugin
-    names its two state variable slots after the effective radius and
-    variance (``r_eff_*``, ``v_eff_*``), but any state variables can be
-    passed. When only one state variable is used, the second slot is padded
-    with a degenerate, single-point grid, over which interpolation is a
-    no-op.
+    Wraps the ``particlephase`` kernel plugin, which blends the phase matrix
+    over two state variables. When only one state variable is used, the
+    second one is given a single-point grid, over which blending does
+    nothing.
 
     The phase spectral properties are passed through the ``phase_data``
     callable. This callable returns a dict with the following information:
@@ -239,28 +236,27 @@ class GriddedParticlePhaseFunction(PhaseFunction):
         unit_1 = self.grid_1.units
         unit_2 = grid_2.units
 
-        # 'r_eff' and 'v_eff' are the plugin's state variable slots 1 and 2,
-        # whatever the state variables are. Out-of-shell fill values (spherical
-        # geometry) are set to the first grid node: the plugin rejects volumes
-        # whose min/max fall outside the grid, and the default fill is 0
+        # Out-of-shell fill values (spherical geometry) are set to the first
+        # grid node: the plugin rejects volumes whose min/max fall outside the
+        # grid, and the default fill is 0
         return {
             "type": "particlephase",
-            "r_eff_volume": generate_gridvolume(
+            "var1_vol": generate_gridvolume(
                 self.geometry,
                 lambda ctx: self.volume_1,
                 units=unit_1,
                 dtype=np.float64,
                 fill_value=float(self.grid_1[0].m_as(unit_1)),
             ),
-            "v_eff_volume": generate_gridvolume(
+            "var2_vol": generate_gridvolume(
                 self.geometry,
                 lambda ctx: volume_2,
                 units=unit_2,
                 dtype=np.float64,
                 fill_value=float(grid_2[0].m_as(unit_2)),
             ),
-            "r_eff_grid": mi.TensorXf(self.grid_1.m_as(unit_1).reshape(-1, 1)),
-            "v_eff_grid": mi.TensorXf(grid_2.m_as(unit_2).reshape(-1, 1)),
+            "var1_grid": mi.TensorXf(self.grid_1.m_as(unit_1).reshape(-1, 1)),
+            "var2_grid": mi.TensorXf(grid_2.m_as(unit_2).reshape(-1, 1)),
             "nodes": DictParameter(self._eval_param("nodes")),
             "phase_mueller": DictParameter(self._eval_param("phase_mueller")),
             "grid_start": DictParameter(self._eval_param("grid_start")),

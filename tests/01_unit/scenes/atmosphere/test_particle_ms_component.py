@@ -333,10 +333,10 @@ class TestParticleMSComponent:
         template = ms._template_phase
         for key in [
             "type",
-            "r_eff_volume.grid",
-            "v_eff_volume.grid",
-            "r_eff_grid",
-            "v_eff_grid",
+            "var1_vol.grid",
+            "var2_vol.grid",
+            "var1_grid",
+            "var2_grid",
             "nodes",
             "phase_mueller",
             "grid_start",

@@ -128,10 +128,10 @@ class TestParticleStateComponent:
         template = component._template_phase
         assert template["type"] == "particlephase"
         for key in [
-            "r_eff_volume.grid",
-            "v_eff_volume.grid",
-            "r_eff_grid",
-            "v_eff_grid",
+            "var1_vol.grid",
+            "var2_vol.grid",
+            "var1_grid",
+            "var2_grid",
         ]:
             assert key in template
 
