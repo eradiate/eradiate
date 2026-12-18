@@ -9,12 +9,69 @@ from __future__ import annotations
 
 from . import logic
 from .engine import Pipeline
-from .._mode import modes
+from .._mode import Mode, modes
 
 _MODE_IDS_CKD = set(modes(lambda x: x.is_ckd))
 
 _FINAL_DATA = {"final": True, "kind": "data"}
 _FINAL_COORD = {"final": True, "kind": "coord"}
+
+
+def _build_lidar_pipeline(config: dict) -> Pipeline:
+    """
+    Build the post-processing pipeline of a :class:`.LidarMeasure`.
+    """
+    pipeline = Pipeline()
+    mode_id = config["mode_id"]
+
+    pipeline.add_node(
+        "_batches_raw",
+        func=lambda bitmaps: logic.gather_bitmaps(
+            mode_id,
+            config["var_name"],
+            config["var_metadata"],
+            gather_variance=False,
+            calculate_stokes=False,
+            bitmaps=bitmaps,
+            viewing_angles=None,
+            solar_angles=None,
+        )[f"{config['var_name']}_raw"],
+        dependencies=["bitmaps"],
+        description="Gather raw bitmaps into an xarray array",
+    )
+
+    # Aggregation is done per batch: the spread of aggregated values then
+    # directly yields the variance
+    pipeline.add_node(
+        "_batches",
+        func=lambda _batches_raw, spectral_grid, ckd_quads: logic.aggregate_ckd_quad(
+            mode_id, _batches_raw, spectral_grid, ckd_quads, False
+        ),
+        dependencies=["_batches_raw", "spectral_grid", "ckd_quads"],
+        description="Aggregate CKD quadrature",
+    )
+
+    outputs = [
+        "signal",
+        "signal_var",
+        "signal_single",
+        "signal_multiple",
+        "attenuated_backscatter",
+    ]
+    if Mode.new(mode_id).is_polarized:
+        outputs.append("depolarization_ratio")
+
+    pipeline.add_node(
+        "_lidar_signals",
+        func=lambda _batches, measure: logic.lidar_signals(_batches, measure),
+        dependencies=["_batches", "measure"],
+        description="Compute range-resolved lidar signals",
+        outputs=outputs,
+    )
+    for name in outputs:
+        pipeline.get_node(name).metadata.update(_FINAL_DATA)
+
+    return pipeline
 
 
 def build_pipeline(config: dict) -> Pipeline:
@@ -44,12 +101,18 @@ def build_pipeline(config: dict) -> Pipeline:
             Whether to compute variance.
         ``calculate_stokes`` : bool
             Whether to compute the full Stokes vector.
+        ``lidar`` : bool, optional
+            Whether the measure is a lidar. If so, a dedicated pipeline is built
+            and only ``mode_id``, ``var_name`` and ``var_metadata`` are used.
 
     Returns
     -------
     .Pipeline
         A configured pipeline ready for execution.
     """
+    if config.get("lidar", False):
+        return _build_lidar_pipeline(config)
+
     pipeline = Pipeline()
     mode_id = config["mode_id"]
     measure_distant = config["measure_distant"]

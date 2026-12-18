@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import logging
 import warnings
+from collections.abc import Sequence
 
+from ..attrs import AUTO
 from ..scenes.atmosphere import (
     AbstractHeterogeneousAtmosphere,
     Atmosphere,
@@ -10,9 +12,10 @@ from ..scenes.atmosphere import (
 )
 from ..scenes.bsdfs import BSDF, bsdf_factory
 from ..scenes.geometry import SceneGeometry
-from ..scenes.integrators import Integrator
+from ..scenes.integrators import Integrator, LidarIntegrator
 from ..scenes.measure import (
     AbstractDistantMeasure,
+    LidarMeasure,
     Measure,
     MultiRadiancemeterMeasure,
     RadiancemeterMeasure,
@@ -63,6 +66,55 @@ def measure_inside_atmosphere(atmosphere: Atmosphere, measure: Measure) -> bool:
     else:
         # Note: This will likely break if a new measure type is added
         return shape.contains(measure.origin)
+
+
+def resolve_integrator(
+    integrator: Integrator | AUTO,
+    measures: Sequence[Measure],
+    default: type[Integrator],
+) -> Integrator:
+    """
+    Select an integrator if none is specified and check that it is compatible
+    with measures.
+
+    Parameters
+    ----------
+    integrator : .Integrator or AUTO
+        User-specified integrator.
+
+    measures : sequence of .Measure
+        Measures of the experiment.
+
+    default : type
+        Integrator type used by default for passive measures.
+
+    Returns
+    -------
+    .Integrator
+
+    Raises
+    ------
+    ValueError
+        If a :class:`.LidarMeasure` is used with other measures or with an
+        integrator other than :class:`.LidarIntegrator`, or if a
+        :class:`.LidarIntegrator` is used without a :class:`.LidarMeasure`.
+    """
+    has_lidar = any(isinstance(measure, LidarMeasure) for measure in measures)
+
+    if has_lidar and len(measures) > 1:
+        raise ValueError("A LidarMeasure must be the only measure of an experiment.")
+
+    if integrator is AUTO:
+        return LidarIntegrator() if has_lidar else default()
+
+    if has_lidar != isinstance(integrator, LidarIntegrator):
+        raise ValueError(
+            "LidarMeasure and LidarIntegrator must be used together, got "
+            f"{type(integrator).__name__} with measures "
+            f"{[type(measure).__name__ for measure in measures]}"
+        )
+
+    return integrator
 
 
 def surface_converter(value: dict | Surface | BSDF) -> Surface:

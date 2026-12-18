@@ -1,6 +1,7 @@
 from ._core import Integrator as Integrator
 from ._core import integrator_factory as integrator_factory
 from ._path_tracers import EOVolPathIntegrator as EOVolPathIntegrator
+from ._path_tracers import LidarIntegrator as LidarIntegrator
 from ._path_tracers import PathIntegrator as PathIntegrator
 from ._path_tracers import PiecewiseVolPathIntegrator as PiecewiseVolPathIntegrator
 from ._path_tracers import VolPathIntegrator as VolPathIntegrator

@@ -41,8 +41,9 @@ from ..scenes.illumination import (
     DirectionalIllumination,
     illumination_factory,
 )
-from ..scenes.integrators import Integrator, integrator_factory
+from ..scenes.integrators import Integrator, LidarIntegrator, integrator_factory
 from ..scenes.measure import (
+    LidarMeasure,
     Measure,
     MultiDistantMeasure,
     measure_factory,
@@ -704,7 +705,15 @@ class EarthObservationExperiment(Experiment, ABC):
         Return a scene object used for kernel dictionary template and parameter
         table generation.
         """
-        return Scene(objects={**self.scene_objects, **self.extra_objects})
+        objects = {**self.scene_objects, **self.extra_objects}
+
+        for measure in self.measures:
+            if isinstance(measure, LidarMeasure):
+                # Light paths are traced from the laser to the receiver, which
+                # takes the place of the light source
+                objects["illumination"] = measure.receiver
+
+        return Scene(objects=objects)
 
     def init(self, drop_parameters: bool = True):
         # Inherit docstring
@@ -780,7 +789,10 @@ class EarthObservationExperiment(Experiment, ABC):
             return mi.Bitmap(img_np, mi.Bitmap.PixelFormat.Y)
 
         # Map bitmap names to result names
-        if self.integrator.stokes:
+        if isinstance(self.integrator, LidarIntegrator):
+            mapping = {"<root>": "bitmap"}
+
+        elif self.integrator.stokes:
             stokes = ["nested.S0", "nested.S1", "nested.S2", "nested.S3"]
             iquv = ["I", "Q", "U", "V"]
             mapping = dict(zip(stokes, iquv))
@@ -842,6 +854,14 @@ class EarthObservationExperiment(Experiment, ABC):
 
         measure = self.measures[i_measure]
         config = pl.config(measure, integrator=self.integrator)
+
+        if config["lidar"]:
+            return {
+                "bitmaps": measure.mi_results,
+                "spectral_grid": self.spectral_grids[i_measure],
+                "ckd_quads": self.ckd_quads[i_measure],
+                "measure": measure,
+            }
 
         result = {
             # Runtime data

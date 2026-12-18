@@ -10,7 +10,7 @@ import eradiate
 
 from .._mode import Mode
 from ..scenes.integrators import Integrator
-from ..scenes.measure import Measure
+from ..scenes.measure import LidarMeasure, Measure
 from ..spectral import BandSRF
 
 logger = logging.getLogger(__name__)
@@ -52,6 +52,9 @@ def config(
     if isinstance(mode, str):
         mode = eradiate.Mode.new(mode)
     result["mode_id"] = mode.id
+
+    # Is the measure a lidar?
+    result["lidar"] = isinstance(measure, LidarMeasure)
 
     # Is the measure distant?
     result["measure_distant"] = measure.is_distant()

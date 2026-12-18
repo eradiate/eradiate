@@ -435,6 +435,7 @@ Quick access
    MultiRadiancemeterMeasure
    PerspectiveCameraMeasure
    FisheyeCameraMeasure
+   LidarMeasure
 
 **Distant measure target definition**
 
@@ -517,6 +518,7 @@ Quick access
 
    PathIntegrator
    EOVolPathIntegrator
+   LidarIntegrator
    PiecewiseVolPathIntegrator
    VolPathIntegrator
    VolPathMISIntegrator

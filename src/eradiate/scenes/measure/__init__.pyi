@@ -11,6 +11,7 @@ from ._fisheye import FisheyeCameraMeasure as FisheyeCameraMeasure
 from ._hemispherical_distant import (
     HemisphericalDistantMeasure as HemisphericalDistantMeasure,
 )
+from ._lidar import LidarMeasure as LidarMeasure
 from ._multi_distant import AngleLayout as AngleLayout
 from ._multi_distant import AzimuthRingLayout as AzimuthRingLayout
 from ._multi_distant import DirectionLayout as DirectionLayout

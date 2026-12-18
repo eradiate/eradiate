@@ -11,11 +11,12 @@ from ._helpers import (
     check_path_compatible,
     log_piecewise_not_compatible,
     measure_inside_atmosphere,
+    resolve_integrator,
     surface_converter,
     warn_ignored_extremum,
 )
 from .. import validators
-from ..attrs import AUTO, define, documented
+from ..attrs import define, documented
 from ..scenes.atmosphere import (
     Atmosphere,
     HeterogeneousAtmosphere,
@@ -215,17 +216,13 @@ class CanopyAtmosphereExperiment(EarthObservationExperiment):
         Ensures that the integrator is compatible with the atmosphere and geometry.
         """
 
-        if self.integrator is AUTO:
-            self.integrator = EOVolPathIntegrator()
-        else:
-            msg = ""
-            path_compatible, path_msg = check_path_compatible(self.atmosphere)
+        self.integrator = resolve_integrator(
+            self.integrator, self.measures, default=EOVolPathIntegrator
+        )
 
-            if isinstance(self.integrator, PathIntegrator) and not path_compatible:
-                msg = path_msg
-
-            if msg:
-                raise ValueError(msg)
+        path_compatible, path_msg = check_path_compatible(self.atmosphere)
+        if isinstance(self.integrator, PathIntegrator) and not path_compatible:
+            raise ValueError(path_msg)
 
         log_piecewise_not_compatible(self.atmosphere, self.integrator)
         warn_ignored_extremum(self.atmosphere, self.integrator)

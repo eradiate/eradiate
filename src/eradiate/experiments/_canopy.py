@@ -5,9 +5,9 @@ from typing import Any
 import attrs
 
 from ._core import EarthObservationExperiment
-from ._helpers import surface_converter
+from ._helpers import resolve_integrator, surface_converter
 from .. import validators
-from ..attrs import AUTO, define, documented
+from ..attrs import define, documented
 from ..scenes.biosphere import Canopy, biosphere_factory
 from ..scenes.bsdfs import LambertianBSDF
 from ..scenes.core import SceneElement
@@ -113,8 +113,9 @@ class CanopyExperiment(EarthObservationExperiment):
         Ensures that the integrator is compatible with the atmosphere and geometry.
         """
 
-        if self.integrator is AUTO:
-            self.integrator = VolPathIntegrator()
+        self.integrator = resolve_integrator(
+            self.integrator, self.measures, default=VolPathIntegrator
+        )
 
     def _dataset_metadata(self, measure: Measure) -> dict[str, str]:
         result = super()._dataset_metadata(measure)

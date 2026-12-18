@@ -4,6 +4,7 @@ import pytest
 from eradiate.scenes.core import traverse
 from eradiate.scenes.integrators import (
     EOVolPathIntegrator,
+    LidarIntegrator,
     PathIntegrator,
     PiecewiseVolPathIntegrator,
     VolPathIntegrator,
@@ -225,3 +226,18 @@ def test_eovolpath_vroom_overrides(mode_mono):
 def test_piecewise_volpath_deprecated(mode_mono):
     integrator = PiecewiseVolPathIntegrator()
     assert integrator.kernel_type == "eovolpath"
+
+
+def test_lidar_integrator(mode_mono_double):
+    integrator = LidarIntegrator()
+    assert integrator.use_ddis
+    assert integrator.template["type"] == "lidar"
+    assert not integrator.template["use_stokes"]
+    check_scene_element(integrator, mi.Integrator)
+
+    with pytest.raises(ValueError, match="moment"):
+        LidarIntegrator(moment=True)
+
+
+def test_lidar_integrator_polarized(mode_mono_polarized_double):
+    assert LidarIntegrator().template["use_stokes"]

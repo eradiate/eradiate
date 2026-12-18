@@ -21,6 +21,7 @@ from ..scenes.illumination import (
     ConstantIllumination,
     Illumination,
 )
+from ..scenes.measure import LidarMeasure
 from ..scenes.spectra import Spectrum
 from ..spectral import BandSRF, SpectralResponseFunction
 from ..spectral._spp import spectral_response_weights
@@ -754,6 +755,143 @@ def gather_bitmaps(
 
     # Apply metadata to data variables
     result[f"{var_name}_raw"].attrs.update(var_metadata)
+
+    return result
+
+
+def lidar_signals(
+    batches: xr.DataArray, measure: LidarMeasure
+) -> dict[str, xr.DataArray]:
+    """
+    Compute range-resolved lidar signals.
+
+    Parameters
+    ----------
+    batches : DataArray
+        Film data, with range gates as columns. Rows are grouped by batch, then
+        by scattering order (single, multiple), then by Stokes component.
+
+    measure : .LidarMeasure
+        Processed measure.
+
+    Returns
+    -------
+    dict[str, DataArray]
+        A dictionary with the following content:
+
+        ``signal``
+            Fraction of the pulse energy received in each range gate.
+        ``signal_var``
+            Variance of ``signal``.
+        ``signal_single``, ``signal_multiple``
+            Contributions of single and multiple scattering to ``signal``.
+        ``attenuated_backscatter``
+            Range-corrected intensity, normalized by the aperture area and gate
+            width.
+        ``depolarization_ratio``
+            Ratio of the cross- and co-polarized intensities, relative to the
+            ``up`` axis of the instrument. Polarized modes only.
+    """
+    batches = batches.transpose(..., "y_index", "x_index")
+    n_stokes = measure.stokes_count
+    values = batches.values.reshape(
+        (*batches.shape[:-2], measure.batches, 2, n_stokes, measure.range_bins)
+    )
+    if n_stokes == 1:
+        values = values[..., 0, :]
+    i_batch = batches.ndim - 2
+
+    # Assemble coordinates
+    length_units = ucc.get("length")
+    time_units = ureg.ns
+    edges = measure.range_edges.m_as(length_units)
+    ranges = 0.5 * (edges[1:] + edges[:-1])
+    times = (2.0 * ranges * length_units / ureg.speed_of_light).m_as(time_units)
+
+    spectral_dims = batches.dims[:-2]
+    dims = (*spectral_dims, *(("stokes",) if n_stokes > 1 else ()), "range")
+    coords = {
+        name: coord
+        for name, coord in batches.coords.items()
+        if set(coord.dims) <= set(spectral_dims)
+    }
+    if n_stokes > 1:
+        coords["stokes"] = ["I", "Q", "U", "V"]
+    coords["range"] = (
+        "range",
+        ranges,
+        {
+            "standard_name": "range",
+            "long_name": "range gate center",
+            "units": symbol(length_units),
+        },
+    )
+    coords["time"] = (
+        "range",
+        times,
+        {
+            "standard_name": "time_of_flight",
+            "long_name": "two-way time of flight",
+            "units": symbol(time_units),
+        },
+    )
+
+    def to_dataarray(data, name, long_name="", units="", standard_name=None):
+        return xr.DataArray(
+            data,
+            dims=dims,
+            coords=coords,
+            name=name,
+            attrs={
+                "standard_name": standard_name or name,
+                "long_name": long_name,
+                "units": units,
+            },
+        )
+
+    total = values.sum(axis=i_batch + 1)
+    single, multiple = np.moveaxis(values.mean(axis=i_batch), i_batch, 0)
+
+    signal = to_dataarray(total.mean(axis=i_batch), "signal")
+    signal.attrs = batches.attrs.copy()
+    signal_var = to_dataarray(
+        total.var(axis=i_batch, ddof=1) / measure.batches, "signal_var"
+    )
+    signal_var.attrs = {}  # As for other variables, variances have no metadata
+
+    result = {
+        "signal": signal,
+        "signal_var": signal_var,
+        "signal_single": to_dataarray(
+            single, "signal_single", "signal (single scattering)"
+        ),
+        "signal_multiple": to_dataarray(
+            multiple, "signal_multiple", "signal (multiple scattering)"
+        ),
+    }
+
+    intensity = signal.sel(stokes="I", drop=True) if n_stokes > 1 else signal
+    area = measure.aperture_area.m_as(length_units**2)
+    backscatter = intensity * intensity["range"] ** 2 / (area * (edges[1] - edges[0]))
+    backscatter.name = "attenuated_backscatter"
+    backscatter.attrs = {
+        "standard_name": "attenuated_backscatter",
+        "long_name": "attenuated backscatter coefficient",
+        "units": symbol(length_units**-1 * ureg.sr**-1),
+    }
+    result["attenuated_backscatter"] = backscatter
+
+    if n_stokes > 1:
+        q = signal.sel(stokes="Q", drop=True)
+        # Undefined where there is no signal
+        ratio = (intensity - q) / (intensity + q).where(intensity > 0.0)
+        ratio.name = "depolarization_ratio"
+        ratio.attrs = {
+            "standard_name": "depolarization_ratio",
+            "long_name": "linear depolarization ratio",
+            "units": "",
+        }
+        result["depolarization_ratio"] = ratio
 
     return result
 

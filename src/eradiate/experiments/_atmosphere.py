@@ -10,10 +10,11 @@ from ._helpers import (
     check_geometry_atmosphere,
     log_piecewise_not_compatible,
     measure_inside_atmosphere,
+    resolve_integrator,
     surface_converter,
     warn_ignored_extremum,
 )
-from ..attrs import AUTO, define, documented
+from ..attrs import define, documented
 from ..scenes.atmosphere import (
     Atmosphere,
     HeterogeneousAtmosphere,
@@ -169,8 +170,9 @@ class AtmosphereExperiment(EarthObservationExperiment):
         Ensures that the integrator is compatible with the atmosphere and geometry.
         """
 
-        if self.integrator is AUTO:
-            self.integrator = EOVolPathIntegrator()
+        self.integrator = resolve_integrator(
+            self.integrator, self.measures, default=EOVolPathIntegrator
+        )
 
         log_piecewise_not_compatible(self.atmosphere, self.integrator)
         warn_ignored_extremum(self.atmosphere, self.integrator)

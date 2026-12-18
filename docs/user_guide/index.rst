@@ -59,6 +59,7 @@ Guides
    package_structure
    atmosphere_experiment
    dem_experiment
+   lidar
    canopy_scene_loader
    spectral_discretization.ipynb
    pipeline_engine.ipynb

@@ -373,6 +373,57 @@ class EOVolPathIntegrator(MonteCarloIntegrator):
 
 
 @define(eq=False, slots=False)
+class LidarIntegrator(EOVolPathIntegrator):
+    """
+    A thin interface to the LiDAR kernel plugin [``lidar``].
+
+    This integrator computes the signal recorded by a :class:`.LidarMeasure`. It
+    traces paths starting from the laser and connects each scattering event to
+    the receiver. It supports all features of :class:`.EOVolPathIntegrator`,
+    except that DDIS is enabled by default.
+
+    Notes
+    -----
+    The variance of the signal is always computed, so ``moment`` cannot be set.
+    Likewise, the Stokes vector is always computed in polarized modes,
+    regardless of the value of ``stokes``.
+    """
+
+    use_ddis = documented(
+        attrs.field(
+            default=True,
+            converter=bool,
+            validator=attrs.validators.instance_of(bool),
+        ),
+        doc="Activate the DDIS variance reduction method, using the direction "
+        "of the receiver. See :class:`.EOVolPathIntegrator`.",
+        type="bool",
+    )
+
+    def __attrs_post_init__(self):
+        super().__attrs_post_init__()
+        if self.moment:
+            raise ValueError(
+                "LidarIntegrator does not support 'moment': the variance is "
+                "always computed"
+            )
+
+    @property
+    def kernel_type(self) -> str:
+        return "lidar"
+
+    @property
+    def template(self) -> dict:
+        if self.stokes and not eradiate.mode().is_polarized:
+            raise UnsupportedModeError(
+                msg="'stokes' can only be set to True in polarized modes"
+            )
+        result = self._build_kernel_dict()
+        result["use_stokes"] = bool(eradiate.mode().is_polarized)
+        return result
+
+
+@define(eq=False, slots=False)
 class VolPathMISIntegrator(MonteCarloIntegrator):
     """
     A thin interface to the volumetric path tracer kernel plugin [``volpathmis``].

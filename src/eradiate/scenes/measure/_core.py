@@ -60,6 +60,11 @@ measure_factory.register_lazy_batch(
             {},
         ),
         (
+            "_lidar.LidarMeasure",
+            "lidar",
+            {},
+        ),
+        (
             "_radiancemeter.RadiancemeterMeasure",
             "radiancemeter",
             {},
