@@ -380,7 +380,7 @@ class LidarIntegrator(EOVolPathIntegrator):
     This integrator computes the signal recorded by a :class:`.LidarMeasure`. It
     traces paths starting from the laser and connects each scattering event to
     the receiver. It supports all features of :class:`.EOVolPathIntegrator`,
-    except that DDIS is enabled by default.
+    except that DDIS is enabled and Russian roulette starts earlier by default.
 
     Notes
     -----
@@ -388,6 +388,17 @@ class LidarIntegrator(EOVolPathIntegrator):
     Likewise, the Stokes vector is always computed in polarized modes,
     regardless of the value of ``stokes``.
     """
+
+    rr_depth: int = documented(
+        attrs.field(
+            default=1,
+            converter=int,
+            validator=attrs.validators.instance_of(int),
+        ),
+        doc="Minimum path depth after which the implementation starts applying "
+        "the Russian roulette path termination criterion.",
+        type="int",
+    )
 
     use_ddis = documented(
         attrs.field(

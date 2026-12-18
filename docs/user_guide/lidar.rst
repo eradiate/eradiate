@@ -39,8 +39,40 @@ of those. To do so, add a :class:`.LidarMeasure` to an experiment:
    result.signal.squeeze().plot()
 
 A double-precision mode is required. The laser is the only light source, and the
-``illumination`` parameter of the experiment is ignored. An experiment
-supports a single LiDAR measure; scanning is done by running several experiments.
+``illumination`` parameter of the experiment is ignored.
+
+Scans
+-----
+
+An experiment supports a single LiDAR measure, but this measure can fire many
+pulses. To do so, set ``origin``, ``target`` or both to arrays of shape (N, 3),
+with one row per pulse:
+
+.. code:: python
+
+   x = np.linspace(-20, 20, 81)
+   measure = {
+       "type": "lidar",
+       "origin": [0, 0, 1000] * ureg.m,
+       "target": np.column_stack([x, 0 * x, 0 * x]) * ureg.m,
+       "batches": 2,
+       "spp": 256,
+       # ...
+   }
+
+Results then have a ``pulse`` dimension. Pulses are processed in parallel, which
+is much faster than running one experiment per pulse. Four settings control the
+cost of a scan:
+
+* ``spp`` is the number of samples *per pulse*. A few hundred are usually enough
+  to locate echoes.
+* ``batches`` can be reduced to 2, the minimum required to estimate the variance.
+  Memory usage is proportional to the number of pulses, batches and range gates.
+* The ``rr_factor`` parameter of the :class:`.LidarIntegrator` is the highest
+  probability of continuing a path after each scattering event. Lower values,
+  *e.g.* 0.7, speed up scans of vegetation but make multiple scattering noisier.
+* If only single scattering matters, set the ``max_depth`` parameter of the
+  integrator to 2.
 
 Results
 -------

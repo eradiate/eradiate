@@ -768,8 +768,9 @@ def lidar_signals(
     Parameters
     ----------
     batches : DataArray
-        Film data, with range gates as columns. Rows are grouped by batch, then
-        by scattering order (single, multiple), then by Stokes component.
+        Film data, with range gates as columns. Rows are grouped by pulse, then
+        by batch, then by scattering order (single, multiple), then by Stokes
+        component.
 
     measure : .LidarMeasure
         Processed measure.
@@ -794,12 +795,13 @@ def lidar_signals(
     """
     batches = batches.transpose(..., "y_index", "x_index")
     n_stokes = measure.stokes_count
+    pulses = (measure.pulse_count,) if measure.is_scan else ()
     values = batches.values.reshape(
-        (*batches.shape[:-2], measure.batches, 2, n_stokes, measure.range_bins)
+        (*batches.shape[:-2], *pulses, measure.batches, 2, n_stokes, measure.range_bins)
     )
     if n_stokes == 1:
         values = values[..., 0, :]
-    i_batch = batches.ndim - 2
+    i_batch = batches.ndim - 2 + len(pulses)
 
     # Assemble coordinates
     length_units = ucc.get("length")
@@ -809,12 +811,19 @@ def lidar_signals(
     times = (2.0 * ranges * length_units / ureg.speed_of_light).m_as(time_units)
 
     spectral_dims = batches.dims[:-2]
-    dims = (*spectral_dims, *(("stokes",) if n_stokes > 1 else ()), "range")
+    dims = (
+        *spectral_dims,
+        *(("pulse",) if measure.is_scan else ()),
+        *(("stokes",) if n_stokes > 1 else ()),
+        "range",
+    )
     coords = {
         name: coord
         for name, coord in batches.coords.items()
         if set(coord.dims) <= set(spectral_dims)
     }
+    if measure.is_scan:
+        coords["pulse"] = ("pulse", np.arange(measure.pulse_count))
     if n_stokes > 1:
         coords["stokes"] = ["I", "Q", "U", "V"]
     coords["range"] = (

@@ -9,9 +9,9 @@ import pinttrs
 import eradiate
 
 from ._core import Measure
-from ..illumination import SpotIllumination
+from ..illumination import Illumination
 from ... import validators
-from ...attrs import define, documented
+from ...attrs import define, documented, get_doc
 from ...exceptions import UnsupportedModeError
 from ...spectral.response import DeltaSRF
 from ...units import symbol
@@ -27,6 +27,41 @@ def _normalize_stokes(value) -> np.ndarray:
     return value / value[0] if value.shape == (4,) and value[0] > 0.0 else value
 
 
+def _colinear(a, b) -> np.ndarray:
+    return np.all(np.isclose(np.cross(a, b), 0.0), axis=-1)
+
+
+def _validate_vectors(instance, attribute, value):
+    if value.ndim not in (1, 2) or value.shape[-1] != 3 or len(value) == 0:
+        raise ValueError(
+            f"While initializing {attribute.name}: expected an array of shape (3,) "
+            f"or (N, 3), got {value.shape}"
+        )
+
+
+@define(eq=False, slots=False)
+class LidarReceiver(Illumination):
+    """
+    Receiver of a :class:`.LidarMeasure`. Light paths are traced from the laser to
+    the receiver, which therefore takes the place of the light source.
+    """
+
+    measure: LidarMeasure = documented(
+        attrs.field(kw_only=True),
+        doc="Measure this receiver belongs to.",
+        type=".LidarMeasure",
+    )
+
+    @property
+    def template(self) -> dict:
+        return {
+            "type": "lidarreceiver",
+            "to_worlds": self.measure.to_worlds,
+            "fov": 0.5 * self.measure.fov.m_as(ureg.deg),
+            "area": self.measure.aperture_area.m_as(uck.get("length") ** 2),
+        }
+
+
 @define(eq=False, slots=False)
 class LidarMeasure(Measure):
     """
@@ -39,6 +74,10 @@ class LidarMeasure(Measure):
 
     Notes
     -----
+    * Several pulses are simulated at once, in parallel, if ``origin``,
+      ``target`` or ``up`` are arrays of shape (N, 3). Results then have a
+      ``pulse`` dimension. Memory usage is proportional to the number of pulses,
+      batches and range gates.
     * This measure requires a :class:`.LidarIntegrator`, which experiments
       select by default. It must be the only measure of the experiment.
     * The laser is the only light source: the ``illumination`` parameter of the
@@ -61,10 +100,11 @@ class LidarMeasure(Measure):
     origin: pint.Quantity = documented(
         pinttrs.field(
             default=ureg.Quantity([0.0, 0.0, 1000.0], ureg.m),
-            validator=[validators.has_len(3), pinttrs.validators.has_compatible_units],
+            validator=[_validate_vectors, pinttrs.validators.has_compatible_units],
             units=ucc.deferred("length"),
         ),
-        doc="A 3-element vector specifying the position of the instrument.\n"
+        doc="A 3-element vector specifying the position of the instrument, or an "
+        "array of shape (N, 3) with one position per pulse.\n"
         "\n"
         "Unit-enabled field (default: ucc['length']).",
         type="quantity",
@@ -75,10 +115,11 @@ class LidarMeasure(Measure):
     target: pint.Quantity = documented(
         pinttrs.field(
             default=ureg.Quantity([0.0, 0.0, 0.0], ureg.m),
-            validator=[validators.has_len(3), pinttrs.validators.has_compatible_units],
+            validator=[_validate_vectors, pinttrs.validators.has_compatible_units],
             units=ucc.deferred("length"),
         ),
-        doc="A 3-element vector specifying the location targeted by the laser.\n"
+        doc="A 3-element vector specifying the location targeted by the laser, or "
+        "an array of shape (N, 3) with one location per pulse.\n"
         "\n"
         "Unit-enabled field (default: ucc['length']).",
         type="quantity",
@@ -89,7 +130,8 @@ class LidarMeasure(Measure):
     @target.validator
     @origin.validator
     def _target_origin_validator(self, attribute, value):
-        if np.array_equal(self.target.m_as(ureg.m), self.origin.m_as(ureg.m)):
+        equal = self.target.m_as(ureg.m) == self.origin.m_as(ureg.m)
+        if np.any(np.all(equal, axis=-1)):
             raise ValueError(
                 f"While initializing {attribute.name}: "
                 f"Origin and target must not be equal, "
@@ -97,9 +139,10 @@ class LidarMeasure(Measure):
             )
 
     up: np.ndarray = documented(
-        attrs.field(converter=np.array, validator=validators.has_len(3)),
+        attrs.field(converter=np.array, validator=_validate_vectors),
         doc="A 3-element vector specifying the up direction of the instrument, "
-        "used as the polarization reference. It must not be colinear with the "
+        "or an array of shape (N, 3) with one direction per pulse. It is the "
+        "polarization reference and must not be colinear with the "
         "pointing direction. By default, the +Y axis is used, unless it is "
         "colinear with the pointing direction, in which case the +Z axis is "
         "used.",
@@ -111,13 +154,16 @@ class LidarMeasure(Measure):
     @up.default
     def _up_default(self):
         direction = (self.target - self.origin).m
-        colinear = np.allclose(np.cross(direction, [0.0, 1.0, 0.0]), 0.0)
-        return np.array([0.0, 0.0, 1.0] if colinear else [0.0, 1.0, 0.0])
+        return np.where(
+            _colinear(direction, [0.0, 1.0, 0.0])[..., np.newaxis],
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0],
+        )
 
     @up.validator
     def _up_validator(self, attribute, value):
         direction = (self.target - self.origin).m
-        if np.allclose(np.cross(direction, value), 0.0):
+        if np.any(_colinear(direction, value)):
             raise ValueError(
                 f"While initializing '{attribute.name}': "
                 f"up direction must not be colinear with viewing direction, "
@@ -254,12 +300,24 @@ class LidarMeasure(Measure):
                 f"vector, got {value}"
             )
 
+    sampler: str = documented(
+        attrs.field(
+            default="multijitter", validator=attrs.fields(Measure).sampler.validator
+        ),
+        doc="Mitsuba sampler used to generate pseudo-random number sequences. "
+        "The default spreads samples evenly across the beam.",
+        type="str",
+        init_type=get_doc(Measure, "sampler", "init_type"),
+        default='"multijitter"',
+    )
+
     batches: int = documented(
         attrs.field(default=64, converter=int, validator=attrs.validators.ge(2)),
         doc="Number of independent batches into which samples are divided. "
         "Batches are processed in parallel, and the variance of the results is "
-        "estimated from their spread. The sample count is rounded up to a "
-        "multiple of this value.",
+        "estimated from their spread. The sample count, which applies to each "
+        "pulse, is rounded up to a multiple of this value. Large scans need "
+        "fewer batches per pulse, as pulses are processed in parallel too.",
         type="int",
         default="64",
     )
@@ -271,6 +329,7 @@ class LidarMeasure(Measure):
             )
         if not isinstance(self.srf, DeltaSRF):
             raise ValueError("LidarMeasure only supports delta SRFs")
+        self._pulses()  # Raises if numbers of pulses are inconsistent
 
     @property
     def stokes_count(self) -> int:
@@ -280,9 +339,51 @@ class LidarMeasure(Measure):
         return 4 if eradiate.mode().is_polarized else 1
 
     @property
+    def is_scan(self) -> bool:
+        """
+        bool: Whether pulses are defined by arrays.
+        """
+        return max(self.origin.ndim, self.target.ndim, self.up.ndim) == 2
+
+    @property
+    def pulse_count(self) -> int:
+        """
+        int: Number of pulses.
+        """
+        return len(self._pulses()[0])
+
+    def _pulses(self) -> list[np.ndarray]:
+        # Origin, target and up direction, with shape (N, 3) and in kernel units
+        units = uck.get("length")
+        return np.broadcast_arrays(
+            np.atleast_2d(self.origin.m_as(units)), self.target.m_as(units), self.up
+        )
+
+    @property
+    def to_worlds(self) -> mi.TensorXf:
+        """
+        mi.TensorXf: Instrument-to-world matrices, with shape (N, 4, 4).
+        """
+        return mi.TensorXf(
+            np.array(
+                [
+                    np.array(
+                        mi.ScalarTransform4f()
+                        .look_at(origin=list(o), target=list(t), up=list(u))
+                        .matrix
+                    )
+                    for o, t, u in zip(*self._pulses())
+                ]
+            )
+        )
+
+    @property
     def film_resolution(self) -> tuple[int, int]:
-        # One group of rows per batch, for single then multiple scattering
-        return (self.range_bins, self.batches * 2 * self.stokes_count)
+        # One group of rows per pulse and batch, for single then multiple scattering
+        return (
+            self.range_bins,
+            self.pulse_count * self.batches * 2 * self.stokes_count,
+        )
 
     @property
     def range_edges(self) -> pint.Quantity:
@@ -300,20 +401,11 @@ class LidarMeasure(Measure):
         )
 
     @property
-    def receiver(self) -> SpotIllumination:
+    def receiver(self) -> LidarReceiver:
         """
-        .SpotIllumination: Scene element representing the receiver. Light paths
-        are traced from the laser to the receiver, which is therefore
-        represented by an emitter whose intensity is the aperture area.
+        .LidarReceiver: Scene element representing the receiver.
         """
-        area = self.aperture_area.m_as(uck.get("length") ** 2)
-        return SpotIllumination(
-            origin=self.origin,
-            target=self.target,
-            up=self.up,
-            beam_width=0.5 * self.fov,
-            intensity=area * uck.get("intensity"),
-        )
+        return LidarReceiver(measure=self)
 
     # --------------------------------------------------------------------------
     #                       Kernel dictionary generation
@@ -328,11 +420,7 @@ class LidarMeasure(Measure):
         result = super().template
         length_units = uck.get("length")
 
-        result["to_world"] = mi.ScalarTransform4f().look_at(
-            origin=self.origin.m_as(length_units),
-            target=self.target.m_as(length_units),
-            up=self.up,
-        )
+        result["to_worlds"] = self.to_worlds
         result["divergence"] = self.divergence.m_as(ureg.deg)
         result["polarization"] = mi.ScalarVector3f(self.polarization[1:])
         result["shutter_open"] = self.range_min.m_as(length_units)

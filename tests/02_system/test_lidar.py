@@ -155,6 +155,35 @@ def test_canopy_atmosphere(mode_mono_double):
     assert np.all(result.signal.squeeze().sel(range=slice(None, 999.0)) == 0.0)
 
 
+@pytest.mark.parametrize("mode_id", ["mono_double", "mono_polarized_double"])
+def test_scan(mode_id):
+    """Each pulse of a scan has its own laser and receiver."""
+    eradiate.set_mode(mode_id)
+    altitudes = np.array([100.0, 200.0, 300.0])
+    result = eradiate.run(
+        CanopyExperiment(
+            surface={"type": "lambertian", "reflectance": 0.4},
+            measures=LidarMeasure(
+                origin=[[0.2 * i, 0, z] for i, z in enumerate(altitudes)],
+                target=[[0.2 * i, 0, 0] for i in range(3)],
+                range_min=50.5,
+                range_max=350.5,
+                range_bins=300,
+                batches=2,
+                spp=32,
+            ),
+        )
+    )
+    stokes = ("stokes",) if "polarized" in mode_id else ()
+    assert result.signal.dims == ("w", "pulse", *stokes, "range")
+    signal = result.signal.sel(stokes="I") if stokes else result.signal
+    signal = signal.squeeze()
+    np.testing.assert_array_equal(signal.idxmax("range"), altitudes)
+    np.testing.assert_allclose(
+        signal.sum("range"), 0.4 / (np.pi * altitudes**2), rtol=1e-5
+    )
+
+
 def test_variance(mode_mono_double):
     """
     The reported variance matches the spread of independent runs.
